@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+    <color name="royal_blue">#1B358F</color>
+    <color name="royal_blue_dark">#132766</color>
+    <color name="royal_blue_light">#DCE4F7</color>
+    <color name="yellow_title">#F0E256</color>
+    <color name="cream">#F4F5DC</color>
+    <color name="cream_border">#B9B98A</color>
+    <color name="pink_required">#F6DDE2</color>
+    <color name="pink_border">#C98A98</color>
+    <color name="led_black">#050505</color>
+    <color name="led_red">#FF1A1A</color>
+    <color name="led_red_dim">#FF8A8A</color>
+    <color name="led_green">#33FF66</color>
+    <color name="chip_green_bg">#D9F2E3</color>
+    <color name="chip_green_text">#147A43</color>
+    <color name="chip_orange_bg">#FDE6C4</color>
+    <color name="chip_orange_text">#A85B00</color>
+    <color name="chip_red_bg">#F8D7DA</color>
+    <color name="chip_red_text">#B02A37</color>
+    <color name="chip_gray_bg">#E5E7EB</color>
+    <color name="chip_gray_text">#374151</color>
+    <color name="text_dark">#111111</color>
+    <color name="text_gray">#555555</color>
+    <color name="window_bg">#ECEDE6</color>
+    <color name="field_bg">#FFFFFF</color>
+    <color name="field_border">#9AA3B2</color>
+    <color name="manual_yellow">#FFF7C2</color>
+    <color name="danger">#B02A37</color>
+    <color name="green_ok">#16A34A</color>
+    <color name="orange_sim">#D97706</color>
+    <color name="gray_conn">#6B7280</color>
+    <color name="red_conn">#B91C1C</color>
+</resources>

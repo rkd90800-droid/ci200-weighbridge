@@ -1,0 +1,662 @@
+package kr.jbscale.ci200weighbridge
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class Weighing(
+    val id: Long = 0L,
+    val ticketNo: String = "",
+    val seqNo: Int = 0,
+    val weighDate: String = "",
+    val firstTime: String = "",
+    val secondTime: String = "",
+    val vehicleNo: String = "",
+    val companyAffil: String = "",
+    val itemName: String = "",
+    val customer: String = "",
+    val driver: String = "",
+    val manager: String = "",
+    val passengers: Int = 0,
+    val direction: String = "입고",
+    val firstWeight: Double = 0.0,
+    val secondWeight: Double = 0.0,
+    val lossKg: Double = 0.0,
+    val lossPct: Double = 0.0,
+    val netWeight: Double = 0.0,
+    val unitPrice: Double = 0.0,
+    val amount: Long = 0L,
+    val memo: String = "",
+    val singleShot: Boolean = false,
+    val status: String = WeighbridgeDb.STATUS_WAITING,
+    val unstableFlag: Boolean = false,
+    val unit: String = "kg"
+)
+
+data class Vehicle(
+    val plate: String = "",
+    val companyAffil: String = "",
+    val customer: String = "",
+    val itemName: String = "",
+    val driver: String = "",
+    val manager: String = "",
+    val tareWeight: Double = 0.0,
+    val passengers: Int = 0,
+    val direction: String = "입고",
+    val memo: String = "",
+    val updatedAt: String = ""
+)
+
+data class WeighInput(
+    val vehicleNo: String,
+    val weight: Double,
+    val companyAffil: String = "",
+    val itemName: String = "",
+    val customer: String = "",
+    val driver: String = "",
+    val manager: String = "",
+    val passengers: Int = 0,
+    val direction: String = "입고",
+    val lossKg: Double = 0.0,
+    val lossPct: Double = 0.0,
+    val unitPrice: Double = 0.0,
+    val memo: String = "",
+    val unstable: Boolean = false,
+    val unit: String = "kg"
+)
+
+/**
+ * 계근 SQLite 데이터베이스 (Android 내장 SQLiteOpenHelper).
+ *
+ * 테이블: weighings / vehicles / settings
+ *  - 1차 계량 -> status WAITING
+ *  - 2차 계량 -> status DONE, 실중량(|1차-2차| - 감량(kg)) 계산
+ *  - 1회(단발) 계량 -> second_weight=0, single_shot=1, status DONE
+ *  - 2차->1차 복귀(reopenToWaiting) -> WAITING
+ */
+class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
+
+    private val dateTimeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.KOREA)
+    private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA)
+    private val dayFormat = SimpleDateFormat("yyyyMMdd", Locale.KOREA)
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS weighings (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                ticket_no       TEXT NOT NULL DEFAULT '',
+                seq_no          INTEGER NOT NULL DEFAULT 0,
+                weigh_date      TEXT NOT NULL DEFAULT '',
+                first_time      TEXT NOT NULL DEFAULT '',
+                second_time     TEXT NOT NULL DEFAULT '',
+                vehicle_no      TEXT NOT NULL DEFAULT '',
+                company_affil   TEXT NOT NULL DEFAULT '',
+                item_name       TEXT NOT NULL DEFAULT '',
+                customer        TEXT NOT NULL DEFAULT '',
+                driver          TEXT NOT NULL DEFAULT '',
+                manager         TEXT NOT NULL DEFAULT '',
+                passengers      INTEGER NOT NULL DEFAULT 0,
+                direction       TEXT NOT NULL DEFAULT '입고',
+                first_weight    REAL NOT NULL DEFAULT 0,
+                second_weight   REAL NOT NULL DEFAULT 0,
+                loss_kg         REAL NOT NULL DEFAULT 0,
+                loss_pct        REAL NOT NULL DEFAULT 0,
+                net_weight      REAL NOT NULL DEFAULT 0,
+                unit_price      REAL NOT NULL DEFAULT 0,
+                amount          INTEGER NOT NULL DEFAULT 0,
+                memo            TEXT NOT NULL DEFAULT '',
+                single_shot     INTEGER NOT NULL DEFAULT 0,
+                status          TEXT NOT NULL DEFAULT 'WAITING',
+                unstable_flag   INTEGER NOT NULL DEFAULT 0,
+                unit            TEXT NOT NULL DEFAULT 'kg',
+                created_at      TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS vehicles (
+                plate           TEXT PRIMARY KEY,
+                company_affil   TEXT NOT NULL DEFAULT '',
+                customer        TEXT NOT NULL DEFAULT '',
+                item_name       TEXT NOT NULL DEFAULT '',
+                driver          TEXT NOT NULL DEFAULT '',
+                manager         TEXT NOT NULL DEFAULT '',
+                tare_weight     REAL NOT NULL DEFAULT 0,
+                passengers      INTEGER NOT NULL DEFAULT 0,
+                direction       TEXT NOT NULL DEFAULT '입고',
+                memo            TEXT NOT NULL DEFAULT '',
+                updated_at      TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_status ON weighings(status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_vehicle ON weighings(vehicle_no)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_first_time ON weighings(first_time)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_second_time ON weighings(second_time)")
+        seedSettings(db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v1 최초 버전. 이후 스키마 변경 시 여기에 ALTER TABLE 마이그레이션을 추가한다.
+    }
+
+    private fun seedSettings(db: SQLiteDatabase) {
+        for ((k, v) in DEFAULT_SETTINGS) {
+            val cv = ContentValues()
+            cv.put("key", k)
+            cv.put("value", v)
+            db.insertWithOnConflict("settings", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 설정 (key-value)
+    // ------------------------------------------------------------------
+    @Synchronized
+    fun getSettings(): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        out.putAll(DEFAULT_SETTINGS)
+        readableDatabase.rawQuery("SELECT key, value FROM settings", null).use { c ->
+            while (c.moveToNext()) {
+                val k = c.getString(0)
+                val v = c.getString(1)
+                if (k != null) out[k] = v ?: ""
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun getSetting(key: String): String? {
+        readableDatabase.rawQuery("SELECT value FROM settings WHERE key=?", arrayOf(key)).use { c ->
+            if (c.moveToFirst()) return c.getString(0)
+        }
+        return DEFAULT_SETTINGS[key]
+    }
+
+    @Synchronized
+    fun setSetting(key: String, value: String) {
+        val cv = ContentValues()
+        cv.put("key", key)
+        cv.put("value", value)
+        writableDatabase.insertWithOnConflict("settings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    fun setSettings(values: Map<String, String>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((k, v) in values) {
+                val cv = ContentValues()
+                cv.put("key", k)
+                cv.put("value", v)
+                db.insertWithOnConflict("settings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getBool(key: String, default: Boolean = false): Boolean {
+        val v = (getSetting(key) ?: return default).trim().lowercase()
+        return v == "1" || v == "true" || v == "yes" || v == "on" || v == "y"
+    }
+
+    // ------------------------------------------------------------------
+    // 내부 헬퍼
+    // ------------------------------------------------------------------
+    private fun cursorToWeighing(c: Cursor): Weighing {
+        return Weighing(
+            id = c.getLong(c.getColumnIndexOrThrow("id")),
+            ticketNo = c.getString(c.getColumnIndexOrThrow("ticket_no")) ?: "",
+            seqNo = c.getInt(c.getColumnIndexOrThrow("seq_no")),
+            weighDate = c.getString(c.getColumnIndexOrThrow("weigh_date")) ?: "",
+            firstTime = c.getString(c.getColumnIndexOrThrow("first_time")) ?: "",
+            secondTime = c.getString(c.getColumnIndexOrThrow("second_time")) ?: "",
+            vehicleNo = c.getString(c.getColumnIndexOrThrow("vehicle_no")) ?: "",
+            companyAffil = c.getString(c.getColumnIndexOrThrow("company_affil")) ?: "",
+            itemName = c.getString(c.getColumnIndexOrThrow("item_name")) ?: "",
+            customer = c.getString(c.getColumnIndexOrThrow("customer")) ?: "",
+            driver = c.getString(c.getColumnIndexOrThrow("driver")) ?: "",
+            manager = c.getString(c.getColumnIndexOrThrow("manager")) ?: "",
+            passengers = c.getInt(c.getColumnIndexOrThrow("passengers")),
+            direction = c.getString(c.getColumnIndexOrThrow("direction")) ?: "입고",
+            firstWeight = c.getDouble(c.getColumnIndexOrThrow("first_weight")),
+            secondWeight = c.getDouble(c.getColumnIndexOrThrow("second_weight")),
+            lossKg = c.getDouble(c.getColumnIndexOrThrow("loss_kg")),
+            lossPct = c.getDouble(c.getColumnIndexOrThrow("loss_pct")),
+            netWeight = c.getDouble(c.getColumnIndexOrThrow("net_weight")),
+            unitPrice = c.getDouble(c.getColumnIndexOrThrow("unit_price")),
+            amount = c.getLong(c.getColumnIndexOrThrow("amount")),
+            memo = c.getString(c.getColumnIndexOrThrow("memo")) ?: "",
+            singleShot = c.getInt(c.getColumnIndexOrThrow("single_shot")) != 0,
+            status = c.getString(c.getColumnIndexOrThrow("status")) ?: STATUS_WAITING,
+            unstableFlag = c.getInt(c.getColumnIndexOrThrow("unstable_flag")) != 0,
+            unit = c.getString(c.getColumnIndexOrThrow("unit")) ?: "kg"
+        )
+    }
+
+    private fun cursorToVehicle(c: Cursor): Vehicle {
+        return Vehicle(
+            plate = c.getString(c.getColumnIndexOrThrow("plate")) ?: "",
+            companyAffil = c.getString(c.getColumnIndexOrThrow("company_affil")) ?: "",
+            customer = c.getString(c.getColumnIndexOrThrow("customer")) ?: "",
+            itemName = c.getString(c.getColumnIndexOrThrow("item_name")) ?: "",
+            driver = c.getString(c.getColumnIndexOrThrow("driver")) ?: "",
+            manager = c.getString(c.getColumnIndexOrThrow("manager")) ?: "",
+            tareWeight = c.getDouble(c.getColumnIndexOrThrow("tare_weight")),
+            passengers = c.getInt(c.getColumnIndexOrThrow("passengers")),
+            direction = c.getString(c.getColumnIndexOrThrow("direction")) ?: "입고",
+            memo = c.getString(c.getColumnIndexOrThrow("memo")) ?: "",
+            updatedAt = c.getString(c.getColumnIndexOrThrow("updated_at")) ?: ""
+        )
+    }
+
+    private fun nextTicketLocked(db: SQLiteDatabase, whenDate: Date): Pair<String, Int> {
+        val prefix = (getSetting("ticket_prefix") ?: "W").ifEmpty { "W" }
+        val day = dayFormat.format(whenDate)
+        val head = "$prefix-$day-"
+        var maxSeq = 0
+        db.rawQuery("SELECT ticket_no FROM weighings WHERE ticket_no LIKE ?", arrayOf("$head%")).use { c ->
+            while (c.moveToNext()) {
+                val t = c.getString(0) ?: continue
+                val idx = t.lastIndexOf('-')
+                if (idx >= 0) {
+                    val n = t.substring(idx + 1).trim().toIntOrNull()
+                    if (n != null && n > maxSeq) maxSeq = n
+                }
+            }
+        }
+        val next = maxSeq + 1
+        val ticket = head + String.format(Locale.US, "%03d", next)
+        return Pair(ticket, next)
+    }
+
+    private fun getByIdLocked(db: SQLiteDatabase, id: Long): Weighing? {
+        db.rawQuery("SELECT * FROM weighings WHERE id=?", arrayOf(id.toString())).use { c ->
+            if (c.moveToFirst()) return cursorToWeighing(c)
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------------
+    // 계량 저장
+    // ------------------------------------------------------------------
+    /** 1차 계량 저장 -> WAITING. */
+    @Synchronized
+    fun saveFirst(input: WeighInput): Weighing {
+        val db = writableDatabase
+        val now = Date()
+        val ts = dateTimeFormat.format(now)
+        val today = dateFormat.format(now)
+        val (ticket, seq) = nextTicketLocked(db, now)
+        val cv = ContentValues()
+        cv.put("ticket_no", ticket)
+        cv.put("seq_no", seq)
+        cv.put("weigh_date", today)
+        cv.put("first_time", ts)
+        cv.put("second_time", "")
+        cv.put("vehicle_no", input.vehicleNo.trim())
+        cv.put("company_affil", input.companyAffil.trim())
+        cv.put("item_name", input.itemName.trim())
+        cv.put("customer", input.customer.trim())
+        cv.put("driver", input.driver.trim())
+        cv.put("manager", input.manager.trim())
+        cv.put("passengers", input.passengers)
+        cv.put("direction", input.direction.trim().ifEmpty { "입고" })
+        cv.put("first_weight", input.weight)
+        cv.put("second_weight", 0.0)
+        cv.put("loss_kg", input.lossKg)
+        cv.put("loss_pct", input.lossPct)
+        cv.put("net_weight", 0.0)
+        cv.put("unit_price", input.unitPrice)
+        cv.put("amount", 0L)
+        cv.put("memo", input.memo.trim())
+        cv.put("single_shot", 0)
+        cv.put("status", STATUS_WAITING)
+        cv.put("unstable_flag", if (input.unstable) 1 else 0)
+        cv.put("unit", input.unit)
+        cv.put("created_at", ts)
+        val id = db.insertOrThrow("weighings", null, cv)
+        return getByIdLocked(db, id) ?: throw IllegalStateException("failed to read saved weighing")
+    }
+
+    /** 2차 계량 완료 -> DONE (실중량·금액 계산). */
+    @Synchronized
+    fun completeSecond(id: Long, input: WeighInput, secondWeight: Double): Weighing {
+        val db = writableDatabase
+        val row = getByIdLocked(db, id) ?: throw IllegalArgumentException("weighing $id not found")
+        if (row.status != STATUS_WAITING) throw IllegalStateException("weighing $id is not WAITING")
+        val net = WeighMath.calcNet(row.firstWeight, secondWeight, input.lossPct, input.lossKg)
+        val priceUnit = getSetting("price_unit") ?: "kg"
+        val amount = WeighMath.calcAmount(net.netWeight, row.unit, priceUnit, input.unitPrice)
+        val ts = dateTimeFormat.format(Date())
+        val cv = ContentValues()
+        cv.put("second_time", ts)
+        cv.put("second_weight", secondWeight)
+        cv.put("loss_kg", net.lossWeight)
+        cv.put("loss_pct", net.lossPct)
+        cv.put("net_weight", net.netWeight)
+        cv.put("unit_price", input.unitPrice)
+        cv.put("amount", amount)
+        cv.put("manager", input.manager.trim())
+        cv.put("passengers", input.passengers)
+        cv.put("direction", input.direction.trim().ifEmpty { "입고" })
+        cv.put("memo", input.memo.trim())
+        cv.put("unstable_flag", if (input.unstable) 1 else 0)
+        cv.put("status", STATUS_DONE)
+        cv.put("single_shot", 0)
+        db.update("weighings", cv, "id=?", arrayOf(id.toString()))
+        return getByIdLocked(db, id) ?: throw IllegalStateException("failed to read updated weighing")
+    }
+
+    /** 1회 단발 계량 -> DONE (second_weight=0, single_shot=1). */
+    @Synchronized
+    fun saveSingle(input: WeighInput): Weighing {
+        return insertCompleted(input, input.weight, 0.0, true)
+    }
+
+    /** 수동(직접 입력) 계량 -> DONE. secondWeight 가 0이면 단발 처리. */
+    @Synchronized
+    fun saveManual(input: WeighInput, firstWeight: Double, secondWeight: Double): Weighing {
+        val single = secondWeight == 0.0
+        return insertCompleted(input, firstWeight, secondWeight, single)
+    }
+
+    private fun insertCompleted(
+        input: WeighInput,
+        firstWeight: Double,
+        secondWeight: Double,
+        singleShot: Boolean
+    ): Weighing {
+        val db = writableDatabase
+        val now = Date()
+        val ts = dateTimeFormat.format(now)
+        val today = dateFormat.format(now)
+        val (ticket, seq) = nextTicketLocked(db, now)
+        val net = WeighMath.calcNet(firstWeight, secondWeight, input.lossPct, input.lossKg)
+        val priceUnit = getSetting("price_unit") ?: "kg"
+        val amount = WeighMath.calcAmount(net.netWeight, input.unit, priceUnit, input.unitPrice)
+        val cv = ContentValues()
+        cv.put("ticket_no", ticket)
+        cv.put("seq_no", seq)
+        cv.put("weigh_date", today)
+        cv.put("first_time", ts)
+        cv.put("second_time", ts)
+        cv.put("vehicle_no", input.vehicleNo.trim())
+        cv.put("company_affil", input.companyAffil.trim())
+        cv.put("item_name", input.itemName.trim())
+        cv.put("customer", input.customer.trim())
+        cv.put("driver", input.driver.trim())
+        cv.put("manager", input.manager.trim())
+        cv.put("passengers", input.passengers)
+        cv.put("direction", input.direction.trim().ifEmpty { "입고" })
+        cv.put("first_weight", firstWeight)
+        cv.put("second_weight", secondWeight)
+        cv.put("loss_kg", net.lossWeight)
+        cv.put("loss_pct", net.lossPct)
+        cv.put("net_weight", net.netWeight)
+        cv.put("unit_price", input.unitPrice)
+        cv.put("amount", amount)
+        cv.put("memo", input.memo.trim())
+        cv.put("single_shot", if (singleShot) 1 else 0)
+        cv.put("status", STATUS_DONE)
+        cv.put("unstable_flag", if (input.unstable) 1 else 0)
+        cv.put("unit", input.unit)
+        cv.put("created_at", ts)
+        val id = db.insertOrThrow("weighings", null, cv)
+        return getByIdLocked(db, id) ?: throw IllegalStateException("failed to read saved weighing")
+    }
+
+    /** DONE 기록을 1차 계량 대기(WAITING)로 되돌린다 (2차->1차). */
+    @Synchronized
+    fun reopenToWaiting(id: Long): Weighing? {
+        val db = writableDatabase
+        val row = getByIdLocked(db, id) ?: return null
+        if (row.status != STATUS_DONE) return row
+        val cv = ContentValues()
+        cv.put("status", STATUS_WAITING)
+        cv.put("second_time", "")
+        cv.put("second_weight", 0.0)
+        cv.put("net_weight", 0.0)
+        cv.put("loss_kg", 0.0)
+        cv.put("loss_pct", 0.0)
+        cv.put("amount", 0L)
+        cv.put("single_shot", 0)
+        db.update("weighings", cv, "id=?", arrayOf(id.toString()))
+        return getByIdLocked(db, id)
+    }
+
+    @Synchronized
+    fun deleteRecord(id: Long): Boolean {
+        return writableDatabase.delete("weighings", "id=?", arrayOf(id.toString())) > 0
+    }
+
+    // ------------------------------------------------------------------
+    // 조회
+    // ------------------------------------------------------------------
+    @Synchronized
+    fun getWaiting(): List<Weighing> {
+        val out = ArrayList<Weighing>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM weighings WHERE status=? ORDER BY first_time DESC, id DESC",
+            arrayOf(STATUS_WAITING)
+        ).use { c ->
+            while (c.moveToNext()) out.add(cursorToWeighing(c))
+        }
+        return out
+    }
+
+    @Synchronized
+    fun findWaitingByVehicle(vehicleNo: String): Weighing? {
+        val plate = vehicleNo.trim()
+        if (plate.isEmpty()) return null
+        readableDatabase.rawQuery(
+            "SELECT * FROM weighings WHERE status=? AND vehicle_no=? ORDER BY first_time DESC, id DESC LIMIT 1",
+            arrayOf(STATUS_WAITING, plate)
+        ).use { c ->
+            if (c.moveToNext()) return cursorToWeighing(c)
+        }
+        return null
+    }
+
+    @Synchronized
+    fun getRecord(id: Long): Weighing? = getByIdLocked(readableDatabase, id)
+
+    @Synchronized
+    fun searchDone(keyword: String): List<Weighing> {
+        val out = ArrayList<Weighing>()
+        val db = readableDatabase
+        val kw = keyword.trim()
+        val cursor: Cursor = if (kw.isEmpty()) {
+            db.rawQuery(
+                "SELECT * FROM weighings WHERE status=? " +
+                    "ORDER BY COALESCE(NULLIF(second_time,''), first_time) DESC, id DESC LIMIT 500",
+                arrayOf(STATUS_DONE)
+            )
+        } else {
+            val like = "%" + kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            db.rawQuery(
+                "SELECT * FROM weighings WHERE status=? AND (" +
+                    "vehicle_no LIKE ? ESCAPE '\\' OR customer LIKE ? ESCAPE '\\' OR item_name LIKE ? ESCAPE '\\') " +
+                    "ORDER BY COALESCE(NULLIF(second_time,''), first_time) DESC, id DESC LIMIT 500",
+                arrayOf(STATUS_DONE, like, like, like)
+            )
+        }
+        cursor.use { c ->
+            while (c.moveToNext()) out.add(cursorToWeighing(c))
+        }
+        return out
+    }
+
+    @Synchronized
+    fun countWaiting(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM weighings WHERE status=?", arrayOf(STATUS_WAITING)).use { c ->
+            if (c.moveToFirst()) return c.getInt(0)
+        }
+        return 0
+    }
+
+    /** 차량 번호 칸 목록: 차량등록(vehicles) 먼저(차량번호 순) + 과거 weighings(자주/최근 순, 중복 제거). */
+    @Synchronized
+    fun savedVehicleNumbers(): List<String> {
+        val out = ArrayList<String>()
+        val seen = HashSet<String>()
+        val db = readableDatabase
+        db.rawQuery("SELECT plate FROM vehicles ORDER BY plate ASC", null).use { c ->
+            while (c.moveToNext()) {
+                val plate = (c.getString(0) ?: "").trim()
+                if (plate.isNotEmpty() && seen.add(plate)) out.add(plate)
+            }
+        }
+        db.rawQuery(
+            "SELECT TRIM(vehicle_no) AS v, COUNT(*) AS c, " +
+                "MAX(COALESCE(NULLIF(second_time,''), NULLIF(first_time,''), created_at)) AS t " +
+                "FROM weighings WHERE TRIM(vehicle_no) <> '' " +
+                "GROUP BY TRIM(vehicle_no) ORDER BY c DESC, t DESC, v ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val plate = (c.getString(0) ?: "").trim()
+                if (plate.isNotEmpty() && seen.add(plate)) out.add(plate)
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun latestWeighingByVehicle(plate: String): Weighing? {
+        val p = plate.trim()
+        if (p.isEmpty()) return null
+        readableDatabase.rawQuery(
+            "SELECT * FROM weighings WHERE TRIM(vehicle_no)=? " +
+                "ORDER BY COALESCE(NULLIF(second_time,''), NULLIF(first_time,''), created_at) DESC, id DESC LIMIT 1",
+            arrayOf(p)
+        ).use { c ->
+            if (c.moveToNext()) return cursorToWeighing(c)
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------------
+    // 차량등록 (vehicles)
+    // ------------------------------------------------------------------
+    @Synchronized
+    fun listVehicles(keyword: String = ""): List<Vehicle> {
+        val out = ArrayList<Vehicle>()
+        val db = readableDatabase
+        val kw = keyword.trim()
+        val cursor = if (kw.isEmpty()) {
+            db.rawQuery("SELECT * FROM vehicles ORDER BY plate ASC", null)
+        } else {
+            val like = "%" + kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            db.rawQuery(
+                "SELECT * FROM vehicles WHERE plate LIKE ? ESCAPE '\\' OR company_affil LIKE ? ESCAPE '\\' " +
+                    "OR customer LIKE ? ESCAPE '\\' OR item_name LIKE ? ESCAPE '\\' OR driver LIKE ? ESCAPE '\\' " +
+                    "ORDER BY plate ASC",
+                arrayOf(like, like, like, like, like)
+            )
+        }
+        cursor.use { c ->
+            while (c.moveToNext()) out.add(cursorToVehicle(c))
+        }
+        return out
+    }
+
+    @Synchronized
+    fun getVehicle(plate: String): Vehicle? {
+        readableDatabase.rawQuery("SELECT * FROM vehicles WHERE plate=?", arrayOf(plate.trim())).use { c ->
+            if (c.moveToNext()) return cursorToVehicle(c)
+        }
+        return null
+    }
+
+    /** 차량등록 정보, 없으면 같은 차량번호의 가장 최근 계량 기록. */
+    @Synchronized
+    fun getVehicleOrLatest(plate: String): Vehicle? {
+        val p = plate.trim()
+        if (p.isEmpty()) return null
+        getVehicle(p)?.let { return it }
+        val row = latestWeighingByVehicle(p) ?: return null
+        return Vehicle(
+            plate = row.vehicleNo.trim(),
+            companyAffil = row.companyAffil,
+            customer = row.customer,
+            itemName = row.itemName,
+            driver = row.driver,
+            manager = row.manager,
+            tareWeight = row.firstWeight,
+            passengers = row.passengers,
+            direction = row.direction,
+            memo = row.memo,
+            updatedAt = row.firstTime
+        )
+    }
+
+    @Synchronized
+    fun saveVehicle(v: Vehicle): Vehicle {
+        val plate = v.plate.trim()
+        if (plate.isEmpty()) throw IllegalArgumentException("차량번호가 비어 있습니다")
+        val ts = dateTimeFormat.format(Date())
+        val cv = ContentValues()
+        cv.put("plate", plate)
+        cv.put("company_affil", v.companyAffil.trim())
+        cv.put("customer", v.customer.trim())
+        cv.put("item_name", v.itemName.trim())
+        cv.put("driver", v.driver.trim())
+        cv.put("manager", v.manager.trim())
+        cv.put("tare_weight", v.tareWeight)
+        cv.put("passengers", v.passengers)
+        cv.put("direction", v.direction.trim().ifEmpty { "입고" })
+        cv.put("memo", v.memo.trim())
+        cv.put("updated_at", ts)
+        writableDatabase.insertWithOnConflict("vehicles", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return getVehicle(plate) ?: v
+    }
+
+    @Synchronized
+    fun deleteVehicle(plate: String): Boolean {
+        return writableDatabase.delete("vehicles", "plate=?", arrayOf(plate.trim())) > 0
+    }
+
+    companion object {
+        const val DB_NAME = "weighbridge.db"
+        const val DB_VERSION = 1
+        const val STATUS_WAITING = "WAITING"
+        const val STATUS_DONE = "DONE"
+
+        val DEFAULT_SETTINGS: Map<String, String> = linkedMapOf(
+            "sim_mode" to "1",
+            "tcp_host" to "192.168.1.100",
+            "tcp_port" to "4001",
+            "allow_unstable" to "1",
+            "vehicle_popup_enabled" to "1",
+            "show_price" to "0",
+            "auto_print" to "1",
+            "company_name" to "전자저울 전북총판",
+            "company_phone" to "063-717-5033",
+            "company_fax" to "",
+            "company_addr" to "전북특별자치도 전주시 덕진구 만성북로 51-25, 스페이스온 지식산업센터 1층 1057호",
+            "ticket_prefix" to "W",
+            "unit" to "kg",
+            "price_unit" to "kg"
+        )
+    }
+}

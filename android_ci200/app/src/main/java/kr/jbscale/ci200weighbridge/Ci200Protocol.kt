@@ -1,0 +1,375 @@
+package kr.jbscale.ci200weighbridge
+
+import java.math.BigDecimal
+
+/**
+ * CAS CI-200 (계근대용 인디케이터) 22바이트 ASCII 프레임 파서 / 인코더 / 스트림 버퍼.
+ *
+ * 바이트 위치(0-based):
+ *   0..1   상태        "ST"(안정) / "US"(불안정) / "OL"(과부하)
+ *   2      ',' (0x2C)
+ *   3..4   모드        "GS"(총중량) / "NT"(순중량)
+ *   5      ',' (0x2C)
+ *   6      Device ID   1바이트 RAW (F26 값 0~99, 44 -> 0x2C ',', 10 -> 0x0A LF)
+ *   7      Lamp Status 1바이트 RAW (bit7=1 고정, bit6=Stable, bit5=0 고정,
+ *                       bit4=Hold, bit3=Printer, bit2=Gross, bit1=Tare, bit0=Zero)
+ *   8      ',' (0x2C)
+ *   9..16  무게        ASCII 8바이트, 공백 패딩 (예: "     0.0", "   12450", "   -135 ")
+ *   17     공백        (무게와 단위 사이 구분자)
+ *   18..19 단위        ASCII 2바이트 ("kg", " t")
+ *   20..21 CR LF       (0x0D 0x0A)
+ *
+ * Device ID 가 원시 바이트라서 ','(0x2C) 나 LF(0x0A) 가 들어올 수 있으므로
+ * 절대 split(',') / splitlines() 로 자르지 않고, CR LF 쌍으로만 프레임을 가른 뒤
+ * 고정 바이트 인덱스로 읽는다.
+ */
+class FrameException(message: String) : Exception(message)
+
+data class Ci200Frame(
+    val status: String,
+    val mode: String,
+    val deviceId: Int,
+    val lamp: Int,
+    val weightText: String,
+    val unit: String,
+    val weight: BigDecimal?,
+    val stable: Boolean,
+    val hold: Boolean,
+    val printer: Boolean,
+    val grossLamp: Boolean,
+    val tareLamp: Boolean,
+    val zeroLamp: Boolean,
+    val lampValid: Boolean,
+    val raw: ByteArray
+) {
+    val isStable: Boolean get() = status == "ST"
+    val isUnstable: Boolean get() = status == "US"
+    val isOverload: Boolean get() = status == "OL"
+    val isGross: Boolean get() = mode == "GS"
+
+    /** 단위를 kg 로 환산한 값 (t 이면 x1000, g 이면 /1000). 환산 불가면 null. */
+    val weightKg: BigDecimal?
+        get() {
+            val w = weight ?: return null
+            return when (unit) {
+                "kg" -> w
+                "t" -> w.multiply(BigDecimal(1000))
+                "g" -> w.divide(BigDecimal(1000))
+                else -> null
+            }
+        }
+
+    fun summary(): String {
+        val w = if (weight == null) "OL" else "${weight.toPlainString()} $unit"
+        return "$status/$mode ID=$deviceId $w (lamp=0x${Integer.toHexString(lamp)})"
+    }
+}
+
+object Ci200Protocol {
+    const val FRAME_LENGTH = 22
+    const val MIN_FRAME_LENGTH = 21
+
+    val CR: Byte = 0x0D.toByte()
+    val LF: Byte = 0x0A.toByte()
+    private val COMMA: Byte = ','.code.toByte()
+    private val SPACE: Byte = ' '.code.toByte()
+
+    val VALID_STATUS: Set<String> = setOf("ST", "US", "OL")
+    val VALID_MODES: Set<String> = setOf("GS", "NT")
+    val VALID_UNITS: Set<String> = setOf("kg", "g", "t", "lb", "oz")
+
+    const val LAMP_FIXED_7 = 0x80
+    const val LAMP_STABLE = 0x40
+    const val LAMP_FIXED_5 = 0x20
+    const val LAMP_HOLD = 0x10
+    const val LAMP_PRINTER = 0x08
+    const val LAMP_GROSS = 0x04
+    const val LAMP_TARE = 0x02
+    const val LAMP_ZERO = 0x01
+
+    /** Lamp Status 바이트를 플래그로 만든다 (고정 비트 bit7=1, bit5=0 자동). */
+    fun buildLamp(
+        stable: Boolean = false,
+        gross: Boolean = false,
+        hold: Boolean = false,
+        printer: Boolean = false,
+        tare: Boolean = false,
+        zero: Boolean = false
+    ): Int {
+        var lamp = LAMP_FIXED_7
+        if (stable) lamp = lamp or LAMP_STABLE
+        if (hold) lamp = lamp or LAMP_HOLD
+        if (printer) lamp = lamp or LAMP_PRINTER
+        if (gross) lamp = lamp or LAMP_GROSS
+        if (tare) lamp = lamp or LAMP_TARE
+        if (zero) lamp = lamp or LAMP_ZERO
+        return lamp
+    }
+
+    /** CI-200 22바이트 프레임을 만든다. weight == null 이면 과부하("--------") 프레임. */
+    fun encodeFrame(
+        weight: BigDecimal?,
+        status: String = "ST",
+        mode: String = "GS",
+        deviceId: Int = 0,
+        unit: String = "kg",
+        lamp: Int? = null,
+        stable: Boolean? = null,
+        zero: Boolean? = null
+    ): ByteArray {
+        val st = status.uppercase()
+        val md = mode.uppercase()
+        if (st !in VALID_STATUS) throw FrameException("unknown status: $status")
+        if (md !in VALID_MODES) throw FrameException("unknown mode: $mode")
+        if (deviceId < 0 || deviceId > 255) throw FrameException("deviceId must be 0..255")
+        if (unit.length > 2) throw FrameException("unit must be at most 2 characters")
+
+        val weightField: ByteArray = if (weight == null) {
+            "--------".toByteArray(Charsets.US_ASCII)
+        } else {
+            val s = weight.toPlainString()
+            if (s.length > 8) throw FrameException("weight $s does not fit in 8 bytes")
+            s.padStart(8, ' ').toByteArray(Charsets.US_ASCII)
+        }
+
+        val isStable = stable ?: (st == "ST")
+        val isZero = zero ?: (weight != null && weight.compareTo(BigDecimal.ZERO) == 0)
+        val lampByte = lamp ?: buildLamp(stable = isStable, gross = (md == "GS"), zero = isZero)
+        val unitField = unit.padStart(2, ' ').toByteArray(Charsets.US_ASCII)
+
+        val out = ByteArray(FRAME_LENGTH)
+        val head = "$st,$md,".toByteArray(Charsets.US_ASCII) // 6 bytes
+        for (i in head.indices) out[i] = head[i]
+        out[6] = (deviceId and 0xFF).toByte()
+        out[7] = (lampByte and 0xFF).toByte()
+        out[8] = COMMA
+        for (i in 0 until 8) out[9 + i] = weightField[i]
+        out[17] = SPACE
+        out[18] = unitField[0]
+        out[19] = unitField[1]
+        out[20] = CR
+        out[21] = LF
+        return out
+    }
+
+    /** 22바이트(또는 21바이트 변형) 프레임 1개를 고정 위치로 해석한다. */
+    fun parseFrame(frame: ByteArray, strict: Boolean = false): Ci200Frame {
+        var bytes = frame
+        if (bytes.size >= 2 && bytes[bytes.size - 2] == CR && bytes[bytes.size - 1] == LF) {
+            bytes = bytes.copyOfRange(0, bytes.size - 2)
+        }
+        if (strict && bytes.size != FRAME_LENGTH - 2) {
+            throw FrameException("strict: frame length ${bytes.size + 2} != 22")
+        }
+        if (bytes.size < MIN_FRAME_LENGTH - 2 || bytes.size > FRAME_LENGTH - 2) {
+            throw FrameException("unexpected frame length: ${bytes.size + 2} bytes")
+        }
+
+        val status = String(bytes, 0, 2, Charsets.US_ASCII)
+        if (status !in VALID_STATUS) throw FrameException("bad status header: $status")
+        val mode = String(bytes, 3, 2, Charsets.US_ASCII)
+        if (mode !in VALID_MODES) throw FrameException("bad mode header: $mode")
+        if (bytes[2] != COMMA || bytes[5] != COMMA) {
+            throw FrameException("missing comma separators in header")
+        }
+
+        val deviceId = bytes[6].toInt() and 0xFF
+        val lamp = bytes[7].toInt() and 0xFF
+        if (bytes[8] != COMMA) throw FrameException("missing comma after lamp byte")
+
+        val weightField = bytes.copyOfRange(9, 17)
+        val unitField: ByteArray = if (bytes.size == FRAME_LENGTH - 2) {
+            // 표준 22바이트: [17]=공백 구분자, [18:20]=단위
+            if (bytes[17] != SPACE && bytes[18] != SPACE) {
+                // 17번째가 공백이 아니면 단위가 [17:19] 일 수도 있게 허용
+                bytes.copyOfRange(17, 19)
+            } else {
+                bytes.copyOfRange(18, 20)
+            }
+        } else {
+            // 21바이트 변형: [17:19] 가 단위
+            bytes.copyOfRange(17, 19)
+        }
+
+        if (weightField.any { (it.toInt() and 0xFF) > 0x7F } || unitField.any { (it.toInt() and 0xFF) > 0x7F }) {
+            throw FrameException("non-ascii weight/unit field")
+        }
+        val weightText = String(weightField, Charsets.US_ASCII)
+        val unit = String(unitField, Charsets.US_ASCII).trim().lowercase()
+        if (unit !in VALID_UNITS) throw FrameException("bad unit field: $unit")
+
+        var weight: BigDecimal? = null
+        if (status != "OL") {
+            val t = weightText.trim()
+            if (t.isNotEmpty() && !t.all { it == '-' }) {
+                weight = try {
+                    BigDecimal(t)
+                } catch (e: NumberFormatException) {
+                    null
+                }
+            }
+        }
+
+        val lampValid = (lamp and LAMP_FIXED_7) != 0 && (lamp and LAMP_FIXED_5) == 0
+        val raw = ByteArray(bytes.size + 2)
+        System.arraycopy(bytes, 0, raw, 0, bytes.size)
+        raw[bytes.size] = CR
+        raw[bytes.size + 1] = LF
+
+        return Ci200Frame(
+            status = status,
+            mode = mode,
+            deviceId = deviceId,
+            lamp = lamp,
+            weightText = weightText,
+            unit = unit,
+            weight = weight,
+            stable = (lamp and LAMP_STABLE) != 0,
+            hold = (lamp and LAMP_HOLD) != 0,
+            printer = (lamp and LAMP_PRINTER) != 0,
+            grossLamp = (lamp and LAMP_GROSS) != 0,
+            tareLamp = (lamp and LAMP_TARE) != 0,
+            zeroLamp = (lamp and LAMP_ZERO) != 0,
+            lampValid = lampValid,
+            raw = raw
+        )
+    }
+
+    fun tryParse(frame: ByteArray, strict: Boolean = false): Ci200Frame? {
+        return try {
+            parseFrame(frame, strict)
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+
+private val HEADER_MARKERS: Array<ByteArray> = arrayOf(
+    "ST,".toByteArray(Charsets.US_ASCII),
+    "US,".toByteArray(Charsets.US_ASCII),
+    "OL,".toByteArray(Charsets.US_ASCII)
+)
+private val CRLF_BYTES: ByteArray = byteArrayOf(0x0D, 0x0A)
+private val CR_BYTE: Byte = 0x0D.toByte()
+private val LF_BYTE: Byte = 0x0A.toByte()
+
+private fun indexOfBytes(haystack: ByteArray, needle: ByteArray, from: Int): Int {
+    if (needle.isEmpty()) return from
+    val last = haystack.size - needle.size
+    var i = from
+    while (i <= last) {
+        var ok = true
+        for (j in needle.indices) {
+            if (haystack[i + j] != needle[j]) {
+                ok = false
+                break
+            }
+        }
+        if (ok) return i
+        i++
+    }
+    return -1
+}
+
+private fun indexOfCrlf(data: ByteArray): Int {
+    var i = 0
+    while (i + 1 < data.size) {
+        if (data[i] == CR_BYTE && data[i + 1] == LF_BYTE) return i
+        i++
+    }
+    return -1
+}
+
+private fun startsWithHeaderPrefix(candidate: ByteArray): Boolean {
+    if (candidate.size < 3) return false
+    val head = String(candidate, 0, 3, Charsets.US_ASCII)
+    return head == "ST," || head == "US," || head == "OL,"
+}
+
+private fun resyncBuffer(input: ByteArray): ByteArray {
+    var p = -1
+    for (marker in HEADER_MARKERS) {
+        val q = indexOfBytes(input, marker, 0)
+        if (q >= 0 && (p < 0 || q < p)) p = q
+    }
+    return if (p >= 0) {
+        if (p > 0) input.copyOfRange(p, input.size) else input
+    } else {
+        if (input.size > 3) input.copyOfRange(input.size - 3, input.size) else input
+    }
+}
+
+/**
+ * TCP/시리얼로 조각조각 들어오는 바이트를 모아 CR LF 쌍으로만 프레임을 가르는 버퍼.
+ * Device ID 가 0x2C/0x0A 여도 22바이트가 그대로 보존된다.
+ */
+class Ci200FrameBuffer(
+    private val strictLength: Boolean = false,
+    private val maxBuffer: Int = 4096
+) {
+    private var buf: ByteArray = ByteArray(0)
+
+    var errorCount: Int = 0
+        private set
+    var lastError: String? = null
+        private set
+
+    val pending: ByteArray
+        get() = buf.copyOf()
+
+    fun clear() {
+        buf = ByteArray(0)
+    }
+
+    fun feed(data: ByteArray): List<ByteArray> {
+        if (data.isEmpty()) return emptyList()
+        buf = buf + data
+        val frames = ArrayList<ByteArray>()
+
+        while (true) {
+            val idx = indexOfCrlf(buf)
+            if (idx < 0) break
+            val candidate = buf.copyOfRange(0, idx)
+            buf = buf.copyOfRange(idx + 2, buf.size)
+
+            if (Ci200Protocol.tryParse(candidate, strictLength) != null) {
+                frames.add(candidate)
+                continue
+            }
+
+            errorCount++
+            lastError = "invalid candidate (${candidate.size} bytes)"
+
+            var nxt = -1
+            for (marker in HEADER_MARKERS) {
+                val p = indexOfBytes(candidate, marker, 1)
+                if (p >= 0 && (nxt < 0 || p < nxt)) nxt = p
+            }
+            if (nxt >= 0) {
+                buf = candidate.copyOfRange(nxt, candidate.size) + CRLF_BYTES + buf
+                continue
+            }
+            if (startsWithHeaderPrefix(candidate)) {
+                continue
+            }
+            buf = resyncBuffer(buf)
+            if (indexOfCrlf(buf) < 0) break
+        }
+
+        if (buf.size > maxBuffer) {
+            buf = buf.copyOfRange(buf.size - Ci200Protocol.FRAME_LENGTH, buf.size)
+            errorCount++
+            lastError = "buffer overflow"
+        }
+        return frames
+    }
+
+    fun feedParsed(data: ByteArray): List<Ci200Frame> {
+        val out = ArrayList<Ci200Frame>()
+        for (f in feed(data)) {
+            val parsed = Ci200Protocol.tryParse(f, strictLength)
+            if (parsed != null) out.add(parsed)
+        }
+        return out
+    }
+}
