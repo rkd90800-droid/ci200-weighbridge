@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta
@@ -575,7 +576,9 @@ def test_db_update_record_recalculates_amount_and_settings_persist(tmp_path):
     st = db.get_settings()
     assert st["company_name"] == "전자저울 전북총판"
     assert st["business_no"] == "604-09-45608"
-    assert st["print_format"] == "A4"
+    assert st["print_format"] == "A4_3"        # 기본 양식: A4 가로 3연식
+    assert st["show_price"] == "0"              # 단가·금액 기본 숨김
+    assert st["auto_print"] == "1"
     assert st["unit"] == "kg" and st["baudrate"] == "9600"
     db.set_setting("print_format", "80mm")
     db.set_settings({"phone": "063-717-5033", "com_port": "COM3"})
@@ -710,7 +713,7 @@ def test_ticket_html_a4(sample_record):
     assert "<!DOCTYPE html>" in html and 'lang="ko"' in html
     assert "size: A4 portrait" in html
     assert "전자저울 전북총판" in html
-    assert "차량계량표" in html
+    assert "계량증명서" in html
     assert "604-09-45608" in html and "063-717-5033" in html
     assert "만성북로 51-25" in html and "1057호" in html
     assert "W-20270101-001" in html
@@ -734,7 +737,7 @@ def test_ticket_html_80mm_receipt(sample_record):
     assert "size: 80mm auto" in html
     assert "font-family:'Malgun Gothic'" in html
     assert "전자저울 전북총판" in html
-    assert "차량 계량표" in html
+    assert "계량증명서" in html
     assert "W-20270101-001" in html
     assert "82가1234" in html and "15,500.0 kg" in html
     assert "금액" not in html and "단가" not in html
@@ -992,7 +995,7 @@ def test_ticket_with_loss_and_single_shot_html():
     }
     html_s = exporter.build_ticket_html(single, {"company_name": "C"}, "A4")
     assert "1회 단발 계량" in html_s and "7,600.0" in html_s
-    assert "0.0</span>" not in html_s.split("2차 (출차)")[1].split("</tr>")[0]
+    assert "0.0</span>" not in html_s.split("2차 (영차)")[1].split("</tr>")[0]
     html_s80 = exporter.build_ticket_html(single, {"company_name": "C"}, "80mm")
     assert "1회 단발 계량" in html_s80 and "7,600.0 kg" in html_s80
 
@@ -1110,6 +1113,185 @@ def test_db_today_item_summary_empty_and_tie_break(db):
         ("모래", 2, 10000.0), ("고철", 1, 5000.0), ("비철", 1, 5000.0),
     ]
     assert db.item_summary_totals(rows) == {"count": 4, "net_weight": 20000.0}
+
+
+# =========================================================================== #
+# 9. v8.0 개편: A4 가로 3연식 계량증명서 · show_price 토글 · 수동 1회계량
+# =========================================================================== #
+def _sample_done_record(**over):
+    rec = {
+        "id": 1, "weigh_no": "W-20270101-001", "vehicle_no": "82가1234",
+        "customer": "한국철강", "item": "고철", "driver": "김기사",
+        "site": "전주", "note": "1번 창고 입고", "unit": "kg",
+        "first_weight": 25000.0, "first_time": "2027-01-01 08:00:00",
+        "second_weight": 9500.0, "second_time": "2027-01-01 09:30:00",
+        "loss_pct": 10.0, "loss_weight": 1550.0, "net_weight": 13950.0,
+        "unit_price": 50, "amount": 697500, "single_shot": 0,
+        "status": "DONE", "created_at": "2027-01-01 08:00:00",
+    }
+    rec.update(over)
+    return rec
+
+
+def test_three_part_slip_html_default_layout_and_copies():
+    st = {
+        "company_name": "전자저울 전북총판", "business_no": "604-09-45608",
+        "ceo_name": "강병열", "phone": "063-717-5033", "fax": "063-717-5034",
+        "address": "전북 전주시 덕진구 만성북로 51-25",
+    }
+    html = exporter.build_ticket_html(_sample_done_record(), st)      # 기본 = A4_3
+    assert "size: A4 landscape" in html
+    # 3벌: 공급자 / 보관용 / 공급받는자
+    assert "[공급자]" in html and "[  보관용  ]" in html and "[공급받는자]" in html
+    assert html.count("계&nbsp;량&nbsp;증&nbsp;명&nbsp;서") == 3
+    assert html.count("상기와 같이 계량하였음을 증명함.") == 3
+    # 표 행 순서 (샘플 계근표와 동일)
+    labels = ["일 자", "번 호", "차량번호", "거래처", "품 명", "총중량", "공차중량",
+              "감율 / 감량", "실중량", "계량책임자", "비 고"]
+    pos = [html.find(f">{lb}<") for lb in labels]
+    assert all(p > 0 for p in pos), pos
+    assert pos == sorted(pos)
+    assert "(인)" in html and "1번 창고 입고" in html
+    # 총중량=2차(영차) 9,500 / 공차중량=1차(공차) 25,000 / 실중량 13,950
+    assert "9,500 kg" in html and "25,000 kg" in html and "13,950 kg" in html
+    assert "10 %" in html and "1,550 kg" in html
+    assert "2027 년 01 월 01 일" in html
+    assert "TEL: 063-717-5033" in html and "FAX: 063-717-5034" in html
+    assert "만성북로 51-25" in html
+    # show_price 꺼짐(기본) -> 단가·금액 줄 없음
+    assert ">단 가<" not in html and ">금 액<" not in html
+    assert "697,500" not in html and ">50 원<" not in html
+    # 잘라 쓰는 점선 2줄
+    assert html.count("border-left: 1px dashed") == 2
+
+
+def test_three_part_slip_single_shot_and_waiting_values():
+    single = _sample_done_record(
+        single_shot=1, first_weight=8000.0, second_weight=0.0,
+        loss_pct=5.0, loss_weight=400.0, net_weight=7600.0,
+        note="",
+    )
+    html = exporter.build_ticket_html(single, {"company_name": "C"})
+    # 1회 단발: 총중량=측정값 8,000 / 공차중량=0 / 실중량 7,600
+    assert "8,000 kg" in html and "0 kg" in html and "7,600 kg" in html
+    assert "5 %" in html and "400 kg" in html
+
+
+def test_show_price_toggle_on_off_for_slips_and_list():
+    rec = _sample_done_record()
+    st = {"company_name": "C", "show_price": "0"}
+    off = exporter.build_ticket_html(rec, st, "A4_3")
+    assert ">단 가<" not in off and ">금 액<" not in off
+    assert "697,500" not in off
+    on = exporter.build_ticket_html(rec, dict(st, show_price="1"), "A4_3")
+    assert ">단 가<" in on and ">금 액<" in on
+    assert ">50 원<" in on and ">697,500 원<" in on
+    assert on.count("697,500 원") == 3                    # 3벌 모두
+
+    off80 = exporter.build_ticket_html(rec, st, "80mm")
+    assert "금액" not in off80 and "697,500" not in off80
+    on80 = exporter.build_ticket_html(rec, dict(st, show_price="1"), "80mm")
+    assert "금액" in on80 and "697,500 원" in on80 and "50 원" in on80
+
+    offa4 = exporter.build_ticket_html(rec, st, "A4")
+    assert "금액" not in offa4 and "697,500" not in offa4
+    ona4 = exporter.build_ticket_html(rec, dict(st, show_price="1"), "A4")
+    assert "금&nbsp;&nbsp;액" in ona4 and "697,500 원" in ona4
+
+    rows = [rec]
+    lst_off = exporter.build_list_html(rows, st)
+    assert lst_off.count("<th>") == 10 and "금액" not in lst_off and "697,500" not in lst_off
+    lst_on = exporter.build_list_html(rows, dict(st, show_price="1"))
+    assert lst_on.count("<th>") == 12 and "금액" in lst_on and "697,500" in lst_on
+
+
+def test_excel_show_price_toggle_columns_and_totals(db, tmp_path):
+    from openpyxl import load_workbook
+
+    rid = db.save_first_weighing(
+        "82가1234", 25000, customer="한국철강", item="고철", unit_price=50,
+        when=datetime(2027, 1, 1, 8, 0),
+    )
+    db.complete_second_weighing(rid, 9500, when=datetime(2027, 1, 1, 9, 0))
+    rows = db.search_done()
+    st = db.get_settings()
+
+    off_path = tmp_path / "off.xlsx"
+    exporter.export_excel(rows, str(off_path), dict(st, show_price="0"))
+    ws = load_workbook(str(off_path)).active
+    assert ws.max_column == 12
+    headers = [ws.cell(row=4, column=c).value for c in range(1, 13)]
+    assert headers == exporter.EXCEL_HEADERS
+    assert "단가" not in headers and "금액" not in headers
+
+    on_path = tmp_path / "on.xlsx"
+    exporter.export_excel(rows, str(on_path), dict(st, show_price="1"))
+    ws = load_workbook(str(on_path)).active
+    assert ws.max_column == 14
+    headers = [ws.cell(row=4, column=c).value for c in range(1, 15)]
+    assert headers == exporter.EXCEL_HEADERS_PRICE
+    assert headers[10] == "단가" and headers[11] == "금액"
+    assert ws.cell(row=5, column=10).value == 15500.0      # 실중량
+    assert ws.cell(row=5, column=11).value == 50           # 단가
+    assert ws.cell(row=5, column=12).value == 775000       # 금액
+    assert ws.cell(row=6, column=1).value == "합계 (1건)"
+    assert ws.cell(row=6, column=12).value == 775000       # 금액 합계
+
+
+def test_db_manual_weighing_one_step_and_price(db):
+    t = datetime(2027, 1, 5, 10, 0, 0)
+    rid = db.save_manual_weighing(
+        "82가1234", 12000, 2000, customer="한국철강", item="고철", driver="김기사",
+        note="수동", loss_pct=5, unit_price=100, when=t,
+    )
+    rec = db.get(rid)
+    assert rec["status"] == "DONE" and rec["single_shot"] == 0
+    assert rec["first_weight"] == 12000.0 and rec["second_weight"] == 2000.0
+    assert rec["loss_pct"] == 5.0 and rec["loss_weight"] == 500.0
+    assert rec["net_weight"] == 9500.0 and rec["amount"] == 950000
+    assert rec["first_time"] == "2027-01-05 10:00:00"
+    assert rec["second_time"] == rec["first_time"]
+    assert db.count_waiting() == 0
+
+    # 2차 중량 0 -> 단발(single_shot=1)
+    sid = db.save_manual_weighing(
+        "44라4444", 8000, 0, customer="군산골재", item="모래", loss_pct=5,
+        unit_price=100, when=t,
+    )
+    s = db.get(sid)
+    assert s["single_shot"] == 1 and s["second_weight"] == 0.0
+    assert s["net_weight"] == 7600.0 and s["amount"] == 760000
+
+    # 단가 단위 t(톤) 환산: 3,000 kg = 3t x 50,000 원/t = 150,000 원
+    tid = db.save_manual_weighing(
+        "55나2222", 3000, 0, loss_pct=0, unit_price=50000,
+        price_unit="t", unit="kg", when=t,
+    )
+    tr = db.get(tid)
+    assert tr["net_weight"] == 3000.0 and tr["amount"] == 150000
+
+    # 1회 단발(save_single_weighing)도 unit_price 를 받아 금액을 계산한다
+    sid2 = db.save_single_weighing("66다6666", 2000, unit_price=50, when=t)
+    assert db.get(sid2)["amount"] == 100000
+
+
+def test_three_part_slip_pdf_is_one_landscape_page(tmp_path):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication(["ci200-core-test"])  # noqa: F841
+    html = exporter.build_ticket_html(
+        _sample_done_record(), {"company_name": "C", "show_price": "1"}, "A4_3",
+    )
+    out = tmp_path / "slip_3part.pdf"
+    exporter.html_to_pdf(html, str(out), "A4_3")
+    data = out.read_bytes()
+    assert data[:4] == b"%PDF" and len(data) > 2000
+    box = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)", data)
+    assert box is not None, "MediaBox not found"
+    w, h = float(box.group(1)), float(box.group(2))
+    assert w > h                                   # 가로
+    assert 800 < w < 880 and 560 < h < 620         # A4 가로 (842 x 595 pt 부근)
 
 
 if __name__ == "__main__":

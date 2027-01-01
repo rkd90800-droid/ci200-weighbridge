@@ -59,12 +59,12 @@ class WeightBanner(QFrame):
 
         self.entry_label = QLabel("차량대기")
         self.entry_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.entry_label.setFixedSize(112, 50)
+        self.entry_label.setFixedSize(102, 48)
         status_col.addWidget(self.entry_label)
 
         self.state_label = QLabel("대기")
         self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.state_label.setFixedSize(112, 50)
+        self.state_label.setFixedSize(102, 48)
         status_col.addWidget(self.state_label)
         # 이전 코드/테스트 호환용 별칭
         self.badge = self.state_label
@@ -82,14 +82,14 @@ class WeightBanner(QFrame):
         self.weight_label.setObjectName("weightDisplay")
         self.weight_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.weight_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.weight_label.setMinimumHeight(98)
+        self.weight_label.setMinimumHeight(96)
         lh.addWidget(self.weight_label, 1)
 
         self.unit_label = QLabel("kg")
         self.unit_label.setObjectName("weightUnit")
         self.unit_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.unit_label.setMinimumWidth(72)
-        self.unit_label.setMinimumHeight(98)
+        self.unit_label.setMinimumWidth(58)
+        self.unit_label.setMinimumHeight(96)
         lh.addWidget(self.unit_label, 0)
 
         row.addWidget(led, 1)
@@ -138,7 +138,7 @@ class StatusColumn(QFrame):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("statusColumn")
-        self.setFixedWidth(196)
+        self.setFixedWidth(184)
         v = QVBoxLayout(self)
         v.setContentsMargins(6, 6, 6, 6)
         v.setSpacing(4)
@@ -178,7 +178,7 @@ class LampPanel(QFrame):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("lampPanel")
-        self.setMinimumWidth(246)
+        self.setMinimumWidth(208)
         self.tx_count = 0
         self.rx_count = 0
         self._dots: Dict[str, QLabel] = {}
@@ -220,7 +220,7 @@ class LampPanel(QFrame):
 
         row = QHBoxLayout()
         row.setContentsMargins(2, 0, 2, 0)
-        row.setSpacing(12)
+        row.setSpacing(8)
         for key in self.LAMP_ORDER:
             col = QVBoxLayout()
             col.setContentsMargins(0, 0, 0, 0)

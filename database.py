@@ -32,10 +32,18 @@ today_item_summary(day)              : 그날(기본 오늘) DONE 기록을 품�
                                         [{item, count, net_weight(kg)}] — 실중량 내림차순
 item_summary_totals(rows)            : 품목별 목록의 총 건수·총 실중량(kg)
 
-참고: 예전 버전과 DB 파일을 그대로 함께 쓰기 위해 unit_price / price_unit /
-amount 컬럼은 스키마에 남겨 둔다(기본값 0). 프로그램 화면과 인쇄물에는
-단가·금액을 표시하지 않는다. 예전 버전이 만든 DB 파일에 새 컬럼(site,
-loss_pct, loss_weight, single_shot)이 없으면 열 때 자동으로 추가한다.
+단가·금액 (show_price 설정)
+----------------------------
+DB 의 unit_price / price_unit / amount 컬럼은 예전 버전 DB 와 호환되도록
+그대로 둔다. 환경설정 show_price 가 '1' 이면 화면·계량증명서·엑셀에
+단가와 금액(실중량 x 단가, price_unit kg/t 환산)을 표시하고,
+기본값 '0' 이면 표시하지 않는다(저장되는 단가·금액은 0).
+
+1회(수동) 계량
+--------------
+save_manual_weighing() : 1차·2차 중량을 한 번에 직접 입력해 바로 DONE 으로 저장.
+예전 버전이 만든 DB 파일에 새 컬럼(site, loss_pct, loss_weight, single_shot)이
+없으면 열 때 자동으로 추가한다.
 """
 
 from __future__ import annotations
@@ -63,7 +71,10 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "price_unit": "kg",       # 단가 단위 (kg 또는 t)
     "com_port": "COM1",
     "baudrate": "9600",
-    "print_format": "A4",     # A4 | 80mm
+    "print_format": "A4_3",   # A4_3(가로 3연식, 기본) | A4 | 80mm
+    "show_price": "0",        # '1' 이면 단가·금액 표시 (기본 숨김)
+    "auto_print": "1",        # '1' 이면 계량 완료 시 계량증명서 자동 출력
+    "fax": "",
     "weigh_prefix": "W",      # 계량번호 접두어 -> W-20270101-001
     "ticket_note": "계량 후 이상이 있으면 즉시 연락 바랍니다.",
 }
@@ -372,7 +383,9 @@ class Database:
         site: str = "",
         note: str = "",
         loss_pct: float = 0.0,
+        unit_price: float = 0,
         unit: Optional[str] = None,
+        price_unit: Optional[str] = None,
         when: Optional[datetime] = None,
         weigh_no: Optional[str] = None,
     ) -> int:
@@ -380,7 +393,9 @@ class Database:
         when = when or datetime.now()
         ts = now_str(when)
         unit = unit or self.get_setting("unit") or "kg"
+        price_unit = price_unit or self.get_setting("price_unit") or unit
         net, loss_w = calc_final_net(float(weight), 0.0, float(loss_pct or 0))
+        amount = self._calc_amount(net, unit, price_unit, float(unit_price or 0))
         with self._lock:
             wno = weigh_no or self.next_weigh_no(when)
             cur = self._conn.execute(
@@ -395,8 +410,61 @@ class Database:
                 (
                     wno, vehicle_no.strip(), customer.strip(), item.strip(),
                     driver.strip(), site.strip(), note.strip(),
-                    float(loss_pct or 0), loss_w, 0, unit, unit,
-                    float(weight), ts, 0.0, ts, net, 0, 1, STATUS_DONE, ts,
+                    float(loss_pct or 0), loss_w, float(unit_price or 0), unit, price_unit,
+                    float(weight), ts, 0.0, ts, net, amount, 1, STATUS_DONE, ts,
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def save_manual_weighing(
+        self,
+        vehicle_no: str,
+        first_weight: float,
+        second_weight: float,
+        *,
+        customer: str = "",
+        item: str = "",
+        driver: str = "",
+        site: str = "",
+        note: str = "",
+        loss_pct: float = 0.0,
+        unit_price: float = 0,
+        unit: Optional[str] = None,
+        price_unit: Optional[str] = None,
+        when: Optional[datetime] = None,
+        weigh_no: Optional[str] = None,
+    ) -> int:
+        """1회(수동) 계량 — 1차·2차 중량을 직접 입력해 한 번에 DONE 으로 저장한다.
+
+        실중량 = |1차 - 2차| - 감량중량 (감량% 적용), 금액 = 실중량 x 단가.
+        second_weight 가 0 이면 single_shot=1(단발) 로 저장한다.
+        """
+        when = when or datetime.now()
+        ts = now_str(when)
+        unit = unit or self.get_setting("unit") or "kg"
+        price_unit = price_unit or self.get_setting("price_unit") or unit
+        w1 = float(first_weight)
+        w2 = float(second_weight or 0)
+        net, loss_w = calc_final_net(w1, w2, float(loss_pct or 0))
+        amount = self._calc_amount(net, unit, price_unit, float(unit_price or 0))
+        single = 1 if abs(w2) < 1e-9 else 0
+        with self._lock:
+            wno = weigh_no or self.next_weigh_no(when)
+            cur = self._conn.execute(
+                """
+                INSERT INTO weighings
+                    (weigh_no, vehicle_no, customer, item, driver, site, note,
+                     loss_pct, loss_weight, unit_price, unit, price_unit,
+                     first_weight, first_time, second_weight, second_time,
+                     net_weight, amount, single_shot, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    wno, vehicle_no.strip(), customer.strip(), item.strip(),
+                    driver.strip(), site.strip(), note.strip(),
+                    float(loss_pct or 0), loss_w, float(unit_price or 0), unit, price_unit,
+                    w1, ts, w2, ts, net, amount, single, STATUS_DONE, ts,
                 ),
             )
             self._conn.commit()
