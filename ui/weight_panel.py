@@ -1,27 +1,42 @@
 # -*- coding: utf-8 -*-
-"""우상단 위젯들 — 현황 3단 박스 · 통신/상태 LED 램프 · 초대형 LED 중량판 · 통신/시뮬레이터 바."""
+"""화면 부품 — 3단 중량판 · 맨 아래 검정 LED 판(7세그먼트) · 통신/시뮬레이터 바.
+
+구성
+----
+- format_led_weight() : CI-200 중량 -> LED 표시 문자열(2,510)
+- WeightBar           : 「1차 중량」/「2차 중량」/「실 중량」 한 줄 (파란 라벨 + 크림색 숫자 상자)
+- SevenSegment        : 빨간 LED 7세그먼트 숫자판 (QPainter 로 직접 그림)
+- TruckIcon           : 미니 트럭 그림 (QPainter)
+- LedWeightBar        : 맨 아래 검정 띠 — 노란 「중량」 + 빨간 실시간 중량 + 시계/상태/트럭
+- CommBar             : 통신 설정 대화상자에 들어가는 COM 포트·속도·연결·시뮬레이터 조작부
+"""
 
 from __future__ import annotations
 
 from decimal import Decimal
 from typing import Dict, Optional
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from ci200_protocol import BAUDRATE_TABLE, CI200Frame, list_serial_ports
-from ui.style import BADGE_STYLES, BADGE_TEXT, ENTRY_STYLES
 
 SIM_TARGETS = ["0", "1,000", "5,000", "10,000", "15,000", "20,000", "25,000", "40,000", "60,000"]
+
+LED_RED = "#ff1a1a"
+LED_RED_DIM = "#3a0a0a"
+LED_TIME_RED = "#c82020"
+LED_TIME_DIM = "#2a0808"
 
 
 def format_led_weight(weight) -> str:
     """CI-200 중량을 LED 표시 문자열로: 정수면 정수(2,510), 아니면 소수 1자리(2,510.5)."""
     if weight is None:
-        return "--"
+        return "0"
     try:
         d = Decimal(str(weight))
     except Exception:
@@ -31,288 +46,379 @@ def format_led_weight(weight) -> str:
     return f"{d:,.1f}"
 
 
-class WeightBanner(QFrame):
-    """우상단 초대형 LED 중량판.
+# --------------------------------------------------------------------------- #
+# 7세그먼트 숫자판
+# --------------------------------------------------------------------------- #
+_SEGMENTS = {
+    "0": "abcdef",
+    "1": "bc",
+    "2": "abged",
+    "3": "abgcd",
+    "4": "fgbc",
+    "5": "afgcd",
+    "6": "afgedc",
+    "7": "abc",
+    "8": "abcdefg",
+    "9": "abfgcd",
+    "-": "g",
+    "_": "d",
+    " ": "",
+}
 
-    왼쪽 2단 배지: 상 = 차량진입 / 차량대기, 하 = 중량안정 / 불안정 / 과부하.
-    오른쪽 검정 LED 판: 밝은 초록 숫자 + 단위.
-    """
+
+class SevenSegment(QWidget):
+    """빨간 7세그먼트 LED 숫자판 — 숫자·쉼표·하이픈·콜론을 QPainter 로 그린다."""
+
+    def __init__(self, parent: Optional[QWidget] = None, *, digit_height: int = 60,
+                 color: str = LED_RED, off_color: str = LED_RED_DIM):
+        super().__init__(parent)
+        self._text = "0"
+        self._digit_height = int(digit_height)
+        self._color = QColor(color)
+        self._off_color = QColor(off_color)
+        self.setMinimumHeight(self._digit_height + 6)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    # ---- 값 ---------------------------------------------------------------
+    def set_text(self, text: str) -> None:
+        text = "" if text is None else str(text)
+        if text == self._text:
+            return
+        self._text = text
+        self.update()
+
+    def text(self) -> str:
+        return self._text
+
+    # ---- 그리기 -----------------------------------------------------------
+    def _cell_w(self, h: float) -> float:
+        return h * 0.56
+
+    def _layout(self, text: str, h: float) -> tuple[list, float]:
+        """각 글자의 (kind, x, width) 목록과 전체 너비."""
+        gap = h * 0.12
+        cell_w = self._cell_w(h)
+        items = []
+        x = 0.0
+        for ch in text:
+            if ch in _SEGMENTS:
+                w = cell_w
+                items.append(("digit", ch, x, w))
+            elif ch == ",":
+                w = cell_w * 0.30
+                items.append(("comma", ch, x, w))
+            elif ch == ":":
+                w = cell_w * 0.32
+                items.append(("colon", ch, x, w))
+            elif ch == ".":
+                w = cell_w * 0.30
+                items.append(("dot", ch, x, w))
+            else:
+                w = cell_w
+                items.append(("digit", " ", x, w))
+            x += w + gap
+        total = max(0.0, x - gap)
+        return items, total
+
+    def paintEvent(self, event):  # noqa: N802 (Qt 이름)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = self.width()
+        h_box = self.height()
+        h = min(float(self._digit_height), max(8.0, h_box - 6.0))
+        items, total = self._layout(self._text or " ", h)
+        if total > w:
+            # 넘치면 전체를 줄인다
+            scale = w / total if total > 0 else 1.0
+            h *= scale
+            items, total = self._layout(self._text or " ", h)
+        x0 = max(0.0, w - total - 2.0)      # 오른쪽 정렬
+        y0 = (h_box - h) / 2.0
+        t = max(1.6, h * 0.115)             # 세그먼트 두께
+
+        for kind, ch, ix, cw in items:
+            x = x0 + ix
+            if kind == "digit":
+                self._draw_digit(p, ch, x, y0, cw, h, t)
+            elif kind == "colon":
+                r = max(1.4, t * 0.72)
+                p.setBrush(self._color)
+                p.setPen(Qt.PenStyle.NoPen)
+                cx = x + cw / 2.0
+                p.drawEllipse(QPointF(cx, y0 + h * 0.30), r, r)
+                p.drawEllipse(QPointF(cx, y0 + h * 0.72), r, r)
+            elif kind == "comma":
+                r = max(1.4, t * 0.72)
+                p.setBrush(self._color)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawEllipse(QPointF(x + cw * 0.35, y0 + h * 0.92), r, r)
+            elif kind == "dot":
+                r = max(1.4, t * 0.72)
+                p.setBrush(self._color)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawEllipse(QPointF(x + cw * 0.35, y0 + h * 0.90), r, r)
+        p.end()
+
+    def _draw_digit(self, p: QPainter, ch: str, x: float, y: float,
+                    cw: float, h: float, t: float) -> None:
+        on = _SEGMENTS.get(ch, "")
+        # 세그먼트 좌표
+        xl = x + t * 0.55
+        xr = x + cw - t * 0.55
+        xm = x + cw / 2.0
+        yt = y + t * 0.55
+        ym = y + h / 2.0
+        yb = y + h - t * 0.55
+        segs = {
+            "a": ((xl + t * 0.5, yt), (xr - t * 0.5, yt)),
+            "g": ((xl + t * 0.5, ym), (xr - t * 0.5, ym)),
+            "d": ((xl + t * 0.5, yb), (xr - t * 0.5, yb)),
+            "f": ((xl, yt + t * 0.5), (xl, ym - t * 0.45)),
+            "b": ((xr, yt + t * 0.5), (xr, ym - t * 0.45)),
+            "e": ((xl, ym + t * 0.45), (xl, yb - t * 0.5)),
+            "c": ((xr, ym + t * 0.45), (xr, yb - t * 0.5)),
+        }
+        for name, (p1, p2) in segs.items():
+            color = self._color if name in on else self._off_color
+            pen = QPen(color)
+            pen.setWidthF(max(1.5, t))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawLine(QPointF(*p1), QPointF(*p2))
+
+
+# --------------------------------------------------------------------------- #
+# 미니 트럭 그림
+# --------------------------------------------------------------------------- #
+class TruckIcon(QWidget):
+    """LED 판 오른쪽의 작은 트럭 그림."""
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setObjectName("weightBanner")
-        self.setMinimumHeight(120)
-        self.status_key = "OFF"
-        self.entry_key = "OUT"
-        self._build_ui()
-        self.show_no_frame()
+        self.setFixedSize(48, 28)
 
-    def _build_ui(self) -> None:
+    def paintEvent(self, event):  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        # 짐칸 (분홍빛 도는 살구색 — 사진의 작은 트럭 느낌)
+        body = QColor("#e8b070")
+        dark = QColor("#8a5a10")
+        p.setPen(QPen(dark, 1))
+        p.setBrush(body)
+        p.drawRect(QRectF(2, 5, w * 0.58, h * 0.55))
+        # 운전석
+        p.drawRect(QRectF(w * 0.60, 9, w * 0.30, h * 0.40 - 1))
+        # 앞유리
+        p.setBrush(QColor("#3a5a7a"))
+        p.drawRect(QRectF(w * 0.64, 11, w * 0.20, h * 0.20))
+        # 바퀴
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#1a1a1a"))
+        r = h * 0.20
+        p.drawEllipse(QPointF(w * 0.24, h - r - 1), r, r)
+        p.drawEllipse(QPointF(w * 0.76, h - r - 1), r, r)
+        p.setBrush(QColor("#c8c8c8"))
+        r2 = r * 0.42
+        p.drawEllipse(QPointF(w * 0.24, h - r - 1), r2, r2)
+        p.drawEllipse(QPointF(w * 0.76, h - r - 1), r2, r2)
+        p.end()
+
+
+# --------------------------------------------------------------------------- #
+# 1차 중량 / 2차 중량 / 실 중량 한 줄
+# --------------------------------------------------------------------------- #
+class WeightBar(QFrame):
+    """파란 라벨 + 크림색 큰 숫자 상자 + KG."""
+
+    def __init__(self, title: str = "1차 중량", parent: Optional[QWidget] = None, *,
+                 editable: bool = True):
+        super().__init__(parent)
+        self.setObjectName("weightBar")
+        self._editable = bool(editable)
+        self.setFixedHeight(44)
+
         row = QHBoxLayout(self)
-        row.setContentsMargins(8, 8, 8, 8)
-        row.setSpacing(8)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
 
-        # ---- 왼쪽 2단 배지 ------------------------------------------------
-        status_col = QVBoxLayout()
-        status_col.setContentsMargins(0, 0, 0, 0)
-        status_col.setSpacing(6)
+        self.label = QLabel(title)
+        self.label.setObjectName("weightBarLabel")
+        self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.label.setFixedSize(106, 40)
+        row.addWidget(self.label)
 
-        self.entry_label = QLabel("차량대기")
-        self.entry_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.entry_label.setFixedSize(102, 48)
-        status_col.addWidget(self.entry_label)
+        self.readout = QFrame()
+        self.readout.setObjectName("weightReadout")
+        self.readout.setFixedHeight(40)
+        rh = QHBoxLayout(self.readout)
+        rh.setContentsMargins(0, 0, 4, 0)
+        rh.setSpacing(0)
 
-        self.state_label = QLabel("대기")
-        self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.state_label.setFixedSize(102, 48)
-        status_col.addWidget(self.state_label)
-        # 이전 코드/테스트 호환용 별칭
-        self.badge = self.state_label
+        self.weight_edit = QLineEdit("0")
+        self.weight_edit.setObjectName("weightValue")
+        self.weight_edit.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.weight_edit.setReadOnly(True)
+        self.weight_edit.setFrame(False)
+        self.weight_edit.setProperty("manual", "false")
+        rh.addWidget(self.weight_edit, 1)
 
-        row.addLayout(status_col)
-
-        # ---- 검정 LED 판 ---------------------------------------------------
-        led = QFrame()
-        led.setObjectName("ledPanel")
-        lh = QHBoxLayout(led)
-        lh.setContentsMargins(0, 0, 0, 0)
-        lh.setSpacing(0)
-
-        self.weight_label = QLabel("0")
-        self.weight_label.setObjectName("weightDisplay")
-        self.weight_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.weight_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.weight_label.setMinimumHeight(96)
-        lh.addWidget(self.weight_label, 1)
-
-        self.unit_label = QLabel("kg")
+        self.unit_label = QLabel("KG")
         self.unit_label.setObjectName("weightUnit")
         self.unit_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.unit_label.setMinimumWidth(58)
-        self.unit_label.setMinimumHeight(96)
-        lh.addWidget(self.unit_label, 0)
+        self.unit_label.setFixedWidth(42)
+        rh.addWidget(self.unit_label, 0)
 
-        row.addWidget(led, 1)
+        row.addWidget(self.readout, 1)
 
-    # ------------------------------------------------------------------ #
-    def _set_state(self, key: str) -> None:
-        self.status_key = key if key in ("ST", "US", "OL") else "OFF"
-        self.state_label.setText(BADGE_TEXT.get(self.status_key, "대기"))
-        base = BADGE_STYLES.get(self.status_key, BADGE_STYLES["OFF"])
-        self.state_label.setStyleSheet(
-            base + " border-radius:4px; font-size:13pt; font-weight:800;"
-        )
+    # 이전 이름 호환용
+    @property
+    def weight_label(self) -> QLineEdit:
+        return self.weight_edit
 
-    def _set_entry(self, key: str) -> None:
-        self.entry_key = key if key in ("IN", "OUT") else "OUT"
-        self.entry_label.setText("차량진입" if self.entry_key == "IN" else "차량대기")
-        base = ENTRY_STYLES.get(self.entry_key, ENTRY_STYLES["OUT"])
-        self.entry_label.setStyleSheet(
-            base + " border-radius:4px; font-size:13pt; font-weight:800;"
-        )
+    def set_title(self, text: str) -> None:
+        self.label.setText(text)
 
-    def show_no_frame(self) -> None:
-        """프레임이 없거나 연결이 끊겼을 때 빈 상태로 초기화."""
-        self.weight_label.setText("0")
-        self.unit_label.setText("kg")
-        self._set_state("OFF")
-        self._set_entry("OUT")
+    def set_value(self, text: str) -> None:
+        self.weight_edit.setText(str(text))
 
-    def update_frame(self, frame: CI200Frame) -> None:
-        """CI200Frame 한 개로 LED 판을 갱신."""
-        if frame.status == "OL" or frame.weight is None:
-            self.weight_label.setText("--")
-        else:
-            self.weight_label.setText(format_led_weight(frame.weight))
-        self.unit_label.setText(frame.unit or "kg")
-        self._set_state(frame.status)
-        on_scale = frame.status == "OL" or (
-            frame.weight is not None and float(frame.weight) > 0
-        )
-        self._set_entry("IN" if on_scale else "OUT")
+    def value(self) -> str:
+        return self.weight_edit.text()
+
+    def set_editable(self, editable: bool) -> None:
+        self._editable = bool(editable)
+        self.weight_edit.setReadOnly(not editable)
+        self.weight_edit.setProperty("manual", "true" if editable else "false")
+        self.weight_edit.style().unpolish(self.weight_edit)
+        self.weight_edit.style().polish(self.weight_edit)
 
 
-class StatusColumn(QFrame):
-    """우상단 현황 3단 박스: 체류차량 수 / 금일 계량수 / 금일 계량 총량."""
+# --------------------------------------------------------------------------- #
+# 맨 아래 검정 LED 판
+# --------------------------------------------------------------------------- #
+class LedWeightBar(QFrame):
+    """맨 아래 띠 — 노란 「중량」 + 빨간 대형 7세그먼트 + 시계/안정등/트럭."""
 
-    def __init__(self, parent: Optional[QWidget] = None):
-        super().__init__(parent)
-        self.setObjectName("statusColumn")
-        self.setFixedWidth(184)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(6, 6, 6, 6)
-        v.setSpacing(4)
-        self.waiting_value = self._add_box(v, "체류차량 수", "0건", "statBoxLight", "statValueLight")
-        self.done_value = self._add_box(v, "금일 계량수", "0건", "statBoxPink", "statValuePink")
-        self.net_value = self._add_box(v, "금일 계량 총량", "0 kg", "statBoxAccent", "statValueAccent")
-
-    @staticmethod
-    def _add_box(parent_layout: QVBoxLayout, key: str, value: str,
-                 box_name: str, value_name: str) -> QLabel:
-        box = QFrame()
-        box.setObjectName(box_name)
-        h = QHBoxLayout(box)
-        h.setContentsMargins(6, 4, 5, 4)
-        h.setSpacing(4)
-        k = QLabel(key)
-        k.setObjectName("statKey")
-        val = QLabel(value)
-        val.setObjectName(value_name)
-        val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        h.addWidget(k, 1)
-        h.addWidget(val, 0)
-        parent_layout.addWidget(box)
-        return val
-
-
-class LampPanel(QFrame):
-    """통신/상태 LED 램프 박스 — TX/RX 표시 + CI-200 연결·ST·US·OL 원형 램프."""
-
-    LAMP_ORDER = ("conn", "ST", "US", "OL")
-    LAMP_COLORS: Dict[str, str] = {
-        "conn": "#2ecc71", "ST": "#2ecc71", "US": "#f5a623", "OL": "#ff4d4f",
+    STATE_TEXT = {"ST": "안정", "US": "불안정", "OL": "과부하", "OFF": "대기"}
+    STATE_COLORS = {
+        "ST": "#27c24c", "US": "#e0a020", "OL": "#d02020", "OFF": "#5a1a1a",
     }
-    LAMP_CAPTIONS = {"conn": "연결", "ST": "ST", "US": "US", "OL": "OL"}
-    OFF_STYLE = "background:#1b2a40; border:2px solid #35507a; border-radius:13px;"
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setObjectName("lampPanel")
-        self.setMinimumWidth(208)
-        self.tx_count = 0
-        self.rx_count = 0
-        self._dots: Dict[str, QLabel] = {}
-        self._lamp_on: Dict[str, bool] = {k: False for k in self.LAMP_ORDER}
-        self._build_ui()
-        self.reset()
-        self._idle = QTimer(self)
-        self._idle.setSingleShot(True)
-        self._idle.setInterval(600)
-        self._idle.timeout.connect(lambda: self._set_link_active(False))
+        self.setObjectName("ledBar")
+        self.setFixedHeight(86)
+        self.state_key = "OFF"
+        self.connected = False
+        self.mode_text = "CI-200"
 
-    def _build_ui(self) -> None:
-        v = QVBoxLayout(self)
-        v.setContentsMargins(8, 6, 8, 5)
-        v.setSpacing(4)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(6, 4, 8, 4)
+        root.setSpacing(10)
 
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(4)
-        self.tx_tag = QLabel("TX")
-        self.tx_tag.setObjectName("lampTag")
-        self.tx_value = QLabel("0")
-        self.tx_value.setObjectName("lampCount")
-        self.rx_tag = QLabel("RX")
-        self.rx_tag.setObjectName("lampTag")
-        self.rx_value = QLabel("0")
-        self.rx_value.setObjectName("lampCount")
-        self.conn_text = QLabel("미연결")
-        self.conn_text.setObjectName("lampState")
-        self.conn_text.setProperty("state", "off")
-        top.addWidget(self.tx_tag)
-        top.addWidget(self.tx_value)
-        top.addSpacing(8)
-        top.addWidget(self.rx_tag)
-        top.addWidget(self.rx_value)
-        top.addStretch(1)
-        top.addWidget(self.conn_text)
-        v.addLayout(top)
+        self.title_label = QLabel("중량")
+        self.title_label.setObjectName("ledTitle")
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title_label.setFixedWidth(112)
+        root.addWidget(self.title_label)
 
-        row = QHBoxLayout()
-        row.setContentsMargins(2, 0, 2, 0)
-        row.setSpacing(8)
-        for key in self.LAMP_ORDER:
-            col = QVBoxLayout()
-            col.setContentsMargins(0, 0, 0, 0)
-            col.setSpacing(1)
-            dot = QLabel()
-            dot.setFixedSize(26, 26)
-            dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            dot.setStyleSheet(self.OFF_STYLE)
-            cap = QLabel(self.LAMP_CAPTIONS[key])
-            cap.setObjectName("lampCaption")
-            cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            col.addWidget(dot, 0, Qt.AlignmentFlag.AlignHCenter)
-            col.addWidget(cap)
-            row.addLayout(col)
-            self._dots[key] = dot
-        row.addStretch(1)
-        v.addLayout(row)
+        self.display = SevenSegment(self, digit_height=68, color=LED_RED, off_color=LED_RED_DIM)
+        self.display.setMinimumHeight(74)
+        self.display.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        root.addWidget(self.display, 1)
 
-    # ------------------------------------------------------------------ #
-    @staticmethod
-    def _repolish(widget: QWidget) -> None:
-        widget.style().unpolish(widget)
-        widget.style().polish(widget)
+        right = QFrame()
+        right.setObjectName("ledRight")
+        right.setFixedWidth(248)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(3, 3, 3, 3)
+        rv.setSpacing(3)
 
-    def _set_lamp(self, key: str, on: bool) -> None:
-        on = bool(on)
-        if self._lamp_on.get(key) == on:
-            return
-        self._lamp_on[key] = on
-        dot = self._dots[key]
-        if on:
-            color = self.LAMP_COLORS[key]
-            dot.setStyleSheet(
-                f"background:{color}; border:2px solid #ffffff; border-radius:13px;"
-            )
-        else:
-            dot.setStyleSheet(self.OFF_STYLE)
+        time_box = QFrame()
+        time_box.setObjectName("ledTimeBox")
+        time_box.setFixedHeight(30)
+        th = QHBoxLayout(time_box)
+        th.setContentsMargins(4, 0, 4, 0)
+        self.time_display = SevenSegment(
+            time_box, digit_height=20, color=LED_TIME_RED, off_color=LED_TIME_DIM,
+        )
+        self.time_display.setMinimumHeight(24)
+        self.time_display.set_text("01-01 00:00:00")
+        th.addWidget(self.time_display, 1)
+        rv.addWidget(time_box)
 
-    def _set_link_active(self, active: bool) -> None:
-        state = "true" if active else "false"
-        for lb in (self.tx_value, self.rx_value):
-            lb.setProperty("active", state)
-            self._repolish(lb)
+        status_box = QFrame()
+        status_box.setObjectName("ledStatusBox")
+        sh = QHBoxLayout(status_box)
+        sh.setContentsMargins(5, 2, 4, 2)
+        sh.setSpacing(6)
 
-    def reset(self) -> None:
-        """연결 끊김/시작 전 상태로 초기화."""
-        self.tx_count = 0
-        self.rx_count = 0
-        self.tx_value.setText("0")
-        self.rx_value.setText("0")
-        self._set_link_active(False)
-        for key in ("ST", "US", "OL"):
-            self._set_lamp(key, False)
-        self.set_connection(False)
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(3)
+        self.mode_label = QLabel("CI-200")
+        self.mode_label.setObjectName("ledMode")
+        left_col.addWidget(self.mode_label)
 
-    def reset_counts(self) -> None:
-        self.tx_count = 0
-        self.rx_count = 0
-        self.tx_value.setText("0")
-        self.rx_value.setText("0")
+        self.status_bar = QFrame()
+        self.status_bar.setObjectName("stabBar")
+        self.status_bar.setFixedHeight(5)
+        self.status_bar.setMinimumWidth(120)
+        self.status_bar.setStyleSheet("background:#5a1a1a; border:1px solid #5a1a1a;")
+        left_col.addWidget(self.status_bar)
 
-    def set_connection(self, connected: bool) -> None:
-        self._set_lamp("conn", connected)
-        self.conn_text.setText("연결됨" if connected else "미연결")
-        self.conn_text.setProperty("state", "on" if connected else "off")
-        self._repolish(self.conn_text)
+        self.state_label = QLabel("대기")
+        self.state_label.setObjectName("ledMode")
+        self.state_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+        sh.addLayout(left_col, 1)
+        sh.addWidget(self.state_label, 0, Qt.AlignmentFlag.AlignBottom)
 
-    def update_frame(self, frame: CI200Frame) -> None:
-        """프레임 상태(ST/US/OL)를 원형 LED 램프에 반영."""
-        self._set_lamp("ST", frame.status == "ST")
-        self._set_lamp("US", frame.status == "US")
-        self._set_lamp("OL", frame.status == "OL")
+        self.truck = TruckIcon()
+        sh.addWidget(self.truck, 0, Qt.AlignmentFlag.AlignVCenter)
+        rv.addWidget(status_box, 1)
+
+        root.addWidget(right, 0)
+
+    # ---- 값 ------------------------------------------------------------
+    def set_weight(self, text: str) -> None:
+        self.display.set_text(text)
+
+    def weight_text(self) -> str:
+        return self.display.text()
+
+    def set_clock(self, text: str) -> None:
+        self.time_display.set_text(text)
+
+    def set_mode(self, text: str) -> None:
+        self.mode_text = text or "CI-200"
+        self.mode_label.setText(self.mode_text)
+
+    def set_connected(self, connected: bool) -> None:
+        self.connected = bool(connected)
+        if not connected:
+            self.set_state("OFF")
+
+    def set_state(self, key: str) -> None:
+        key = key if key in ("ST", "US", "OL") else "OFF"
+        if not self.connected:
+            key = "OFF"
+        self.state_key = key
+        self.state_label.setText(self.STATE_TEXT.get(key, "대기"))
+        color = self.STATE_COLORS.get(key, self.STATE_COLORS["OFF"])
+        self.status_bar.setStyleSheet(f"background:{color}; border:1px solid {color};")
 
     def show_no_frame(self) -> None:
-        for key in ("ST", "US", "OL"):
-            self._set_lamp(key, False)
-
-    def pulse(self) -> None:
-        """프레임 한 개 수신 — TX/RX 카운터를 올리고 송수신 표시를 깜빡인다."""
-        self.tx_count += 1
-        self.rx_count += 1
-        self.tx_value.setText(f"{self.tx_count:,}")
-        self.rx_value.setText(f"{self.rx_count:,}")
-        self._set_link_active(True)
-        self._idle.start()
+        self.set_weight("0")
+        self.set_state("OFF")
 
 
+# --------------------------------------------------------------------------- #
+# 통신 / 시뮬레이터 조작부 (통신 설정 대화상자 안에 들어간다)
+# --------------------------------------------------------------------------- #
 class CommBar(QFrame):
-    """헤더 바로 아래 얇은 통신/장비 바.
+    """통신 설정 대화상자용 — COM 포트 · 속도 · [연결] · [시뮬레이터].
 
-    첫 줄: COM 포트 · 속도 · [연결] · [시뮬레이터] · 연결 상태.
-    둘째 줄(시뮬레이터가 켜졌을 때만 보임): 목표중량 · 차량 진입 · 영점 · OL · US.
+    시뮬레이터가 켜지면 아래 조작 줄(목표중량 · 차량 진입 · 영점 · OL · US)이 보인다.
     """
 
     def __init__(self, parent: Optional[QWidget] = None):
@@ -322,8 +428,8 @@ class CommBar(QFrame):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 3, 10, 3)
-        root.setSpacing(3)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(6)
 
         conn = QHBoxLayout()
         conn.setContentsMargins(0, 0, 0, 0)
@@ -365,7 +471,7 @@ class CommBar(QFrame):
         conn.addStretch(1)
 
         self.conn_status = QLabel("연결 안 됨")
-        self.conn_status.setStyleSheet("color:#667085; font-weight:600;")
+        self.conn_status.setStyleSheet("color:#404040; font-weight:700;")
         conn.addWidget(self.conn_status)
         root.addLayout(conn)
 
@@ -375,7 +481,7 @@ class CommBar(QFrame):
         sim_row.setContentsMargins(0, 0, 0, 0)
         sim_row.setSpacing(6)
         sim_lbl = QLabel("목표 중량(kg)")
-        sim_lbl.setStyleSheet("font-weight:700; color:#44506a;")
+        sim_lbl.setStyleSheet("font-weight:700;")
         sim_row.addWidget(sim_lbl)
 
         self.sim_target_combo = QComboBox()
@@ -418,16 +524,12 @@ class CommBar(QFrame):
                 self.port_combo.addItem(current)
             self.port_combo.setCurrentText(current)
 
-    def set_connection_status(self, text: str, color: str = "#667085") -> None:
+    def set_connection_status(self, text: str, color: str = "#404040") -> None:
         self.conn_status.setText(text)
-        self.conn_status.setStyleSheet(f"color:{color}; font-weight:600;")
-
-
-# 이전 이름 호환용
-WeightPanel = WeightBanner
+        self.conn_status.setStyleSheet(f"color:{color}; font-weight:700;")
 
 
 __all__ = [
-    "WeightBanner", "StatusColumn", "LampPanel", "CommBar", "WeightPanel",
+    "WeightBar", "LedWeightBar", "SevenSegment", "TruckIcon", "CommBar",
     "SIM_TARGETS", "format_led_weight",
 ]

@@ -93,6 +93,13 @@ _NEW_COLUMNS = [
     ("loss_pct", "REAL NOT NULL DEFAULT 0"),
     ("loss_weight", "REAL NOT NULL DEFAULT 0"),
     ("single_shot", "INTEGER NOT NULL DEFAULT 0"),
+    # --- 계량 관리 V8.0 화면(소속 회사 · 담당자 · 탑승 인원 · 입/출구분 · 감량(kg) · 순번) ---
+    ("company_affil", "TEXT NOT NULL DEFAULT ''"),
+    ("manager", "TEXT NOT NULL DEFAULT ''"),
+    ("passengers", "INTEGER NOT NULL DEFAULT 0"),
+    ("direction", "TEXT NOT NULL DEFAULT '입고'"),
+    ("loss_kg", "REAL NOT NULL DEFAULT 0"),
+    ("seq_no", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -153,6 +160,26 @@ def calc_final_net(
     net = max(Decimal("0"), base - loss)
     net = net.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
     return float(net), float(loss)
+
+
+def calc_loss_pair(base_weight: float, loss_pct: float = 0.0, loss_kg: float = 0.0) -> tuple:
+    """(감량중량, 적용 감량%) — 감량(kg)이 0보다 크면 kg 고정값을 우선 적용한다.
+
+    감량(kg) 입력이 없으면 예전 방식(감량% * |1차-2차|)을 그대로 쓴다.
+    """
+    base = abs(_to_decimal(base_weight))
+    if loss_kg is not None and float(loss_kg) > 0:
+        loss = min(base, _to_decimal(loss_kg))
+        loss = loss.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        if loss > base:
+            loss = base
+        pct = 0.0
+        if base > 0:
+            pct = float((loss / base * Decimal("100")).quantize(
+                Decimal("0.0001"), rounding=ROUND_HALF_UP))
+        return float(loss), pct
+    pct_v = max(0.0, min(100.0, float(loss_pct or 0)))
+    return float(calc_loss_weight(float(base), pct_v)), pct_v
 
 
 def calc_net_amount(
@@ -218,16 +245,39 @@ class Database:
                 second_weight REAL,
                 second_time   TEXT,
                 loss_pct      REAL NOT NULL DEFAULT 0,
+                loss_kg       REAL NOT NULL DEFAULT 0,
                 loss_weight   REAL NOT NULL DEFAULT 0,
                 net_weight    REAL,
                 amount        INTEGER,
                 single_shot   INTEGER NOT NULL DEFAULT 0,
+                company_affil TEXT NOT NULL DEFAULT '',
+                manager       TEXT NOT NULL DEFAULT '',
+                passengers    INTEGER NOT NULL DEFAULT 0,
+                direction     TEXT NOT NULL DEFAULT '입고',
+                seq_no        INTEGER NOT NULL DEFAULT 0,
                 status        TEXT NOT NULL DEFAULT 'WAITING',
                 created_at    TEXT NOT NULL
             )
             """
         )
         self._migrate_schema(cur)
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS vehicles (
+                plate          TEXT PRIMARY KEY,
+                company_affil  TEXT NOT NULL DEFAULT '',
+                customer       TEXT NOT NULL DEFAULT '',
+                item           TEXT NOT NULL DEFAULT '',
+                driver         TEXT NOT NULL DEFAULT '',
+                manager        TEXT NOT NULL DEFAULT '',
+                tare_weight    REAL NOT NULL DEFAULT 0,
+                passengers     INTEGER NOT NULL DEFAULT 0,
+                direction      TEXT NOT NULL DEFAULT '입고',
+                note           TEXT NOT NULL DEFAULT '',
+                updated_at     TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS settings (
@@ -341,9 +391,15 @@ class Database:
         site: str = "",
         note: str = "",
         loss_pct: float = 0.0,
+        loss_kg: Optional[float] = None,
         unit_price: float = 0,
         unit: Optional[str] = None,
         price_unit: Optional[str] = None,
+        company_affil: str = "",
+        manager: str = "",
+        passengers: int = 0,
+        direction: str = "입고",
+        seq_no: Optional[int] = None,
         when: Optional[datetime] = None,
         weigh_no: Optional[str] = None,
     ) -> int:
@@ -354,23 +410,35 @@ class Database:
         price_unit = price_unit or self.get_setting("price_unit") or unit
         with self._lock:
             wno = weigh_no or self.next_weigh_no(when)
+            seq = self._seq_from_weigh_no(wno) if seq_no is None else int(seq_no)
             cur = self._conn.execute(
                 """
                 INSERT INTO weighings
                     (weigh_no, vehicle_no, customer, item, driver, site, note,
-                     loss_pct, unit_price, unit, price_unit,
-                     first_weight, first_time, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     loss_pct, loss_kg, unit_price, unit, price_unit,
+                     first_weight, first_time, company_affil, manager,
+                     passengers, direction, seq_no, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     wno, vehicle_no.strip(), customer.strip(), item.strip(),
                     driver.strip(), site.strip(), note.strip(), float(loss_pct or 0),
-                    float(unit_price or 0), unit, price_unit, float(weight), ts,
+                    float(loss_kg or 0), float(unit_price or 0), unit, price_unit,
+                    float(weight), ts, company_affil.strip(), manager.strip(),
+                    int(passengers or 0), (direction or "입고").strip() or "입고", seq,
                     STATUS_WAITING, ts,
                 ),
             )
             self._conn.commit()
             return int(cur.lastrowid)
+
+    @staticmethod
+    def _seq_from_weigh_no(weigh_no: str) -> int:
+        """계량번호 끝자리(W-20270102-001 -> 1)로 순번을 구한다."""
+        try:
+            return int(str(weigh_no).rsplit("-", 1)[1])
+        except (ValueError, IndexError):
+            return 0
 
     def save_single_weighing(
         self,
@@ -383,35 +451,47 @@ class Database:
         site: str = "",
         note: str = "",
         loss_pct: float = 0.0,
+        loss_kg: Optional[float] = None,
         unit_price: float = 0,
         unit: Optional[str] = None,
         price_unit: Optional[str] = None,
+        company_affil: str = "",
+        manager: str = "",
+        passengers: int = 0,
+        direction: str = "입고",
+        seq_no: Optional[int] = None,
         when: Optional[datetime] = None,
         weigh_no: Optional[str] = None,
     ) -> int:
-        """1회 단발 계량: 한 번 잰 중량을 그대로 실중량(감량% 적용)으로 DONE 저장한다."""
+        """1회 단발 계량: 한 번 잰 중량을 그대로 실중량(감량 적용)으로 DONE 저장한다."""
         when = when or datetime.now()
         ts = now_str(when)
         unit = unit or self.get_setting("unit") or "kg"
         price_unit = price_unit or self.get_setting("price_unit") or unit
-        net, loss_w = calc_final_net(float(weight), 0.0, float(loss_pct or 0))
+        base = calc_net_weight(float(weight), 0.0)
+        loss_w, pct = calc_loss_pair(base, float(loss_pct or 0), float(loss_kg or 0))
+        net = max(0.0, round(base - loss_w, 3))
         amount = self._calc_amount(net, unit, price_unit, float(unit_price or 0))
         with self._lock:
             wno = weigh_no or self.next_weigh_no(when)
+            seq = self._seq_from_weigh_no(wno) if seq_no is None else int(seq_no)
             cur = self._conn.execute(
                 """
                 INSERT INTO weighings
                     (weigh_no, vehicle_no, customer, item, driver, site, note,
-                     loss_pct, loss_weight, unit_price, unit, price_unit,
+                     loss_pct, loss_kg, loss_weight, unit_price, unit, price_unit,
                      first_weight, first_time, second_weight, second_time,
-                     net_weight, amount, single_shot, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     net_weight, amount, single_shot, company_affil, manager,
+                     passengers, direction, seq_no, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     wno, vehicle_no.strip(), customer.strip(), item.strip(),
                     driver.strip(), site.strip(), note.strip(),
-                    float(loss_pct or 0), loss_w, float(unit_price or 0), unit, price_unit,
-                    float(weight), ts, 0.0, ts, net, amount, 1, STATUS_DONE, ts,
+                    pct, float(loss_kg or 0), loss_w, float(unit_price or 0), unit, price_unit,
+                    float(weight), ts, 0.0, ts, net, amount, 1,
+                    company_affil.strip(), manager.strip(), int(passengers or 0),
+                    (direction or "입고").strip() or "입고", seq, STATUS_DONE, ts,
                 ),
             )
             self._conn.commit()
@@ -429,16 +509,22 @@ class Database:
         site: str = "",
         note: str = "",
         loss_pct: float = 0.0,
+        loss_kg: Optional[float] = None,
         unit_price: float = 0,
         unit: Optional[str] = None,
         price_unit: Optional[str] = None,
+        company_affil: str = "",
+        manager: str = "",
+        passengers: int = 0,
+        direction: str = "입고",
+        seq_no: Optional[int] = None,
         when: Optional[datetime] = None,
         weigh_no: Optional[str] = None,
     ) -> int:
         """1회(수동) 계량 — 1차·2차 중량을 직접 입력해 한 번에 DONE 으로 저장한다.
 
-        실중량 = |1차 - 2차| - 감량중량 (감량% 적용), 금액 = 실중량 x 단가.
-        second_weight 가 0 이면 single_shot=1(단발) 로 저장한다.
+        실중량 = |1차 - 2차| - 감량중량 (감량(kg) 우선, 없으면 감량% 적용),
+        금액 = 실중량 x 단가. second_weight 가 0 이면 single_shot=1(단발) 로 저장한다.
         """
         when = when or datetime.now()
         ts = now_str(when)
@@ -446,25 +532,31 @@ class Database:
         price_unit = price_unit or self.get_setting("price_unit") or unit
         w1 = float(first_weight)
         w2 = float(second_weight or 0)
-        net, loss_w = calc_final_net(w1, w2, float(loss_pct or 0))
+        base = calc_net_weight(w1, w2)
+        loss_w, pct = calc_loss_pair(base, float(loss_pct or 0), float(loss_kg or 0))
+        net = max(0.0, round(base - loss_w, 3))
         amount = self._calc_amount(net, unit, price_unit, float(unit_price or 0))
         single = 1 if abs(w2) < 1e-9 else 0
         with self._lock:
             wno = weigh_no or self.next_weigh_no(when)
+            seq = self._seq_from_weigh_no(wno) if seq_no is None else int(seq_no)
             cur = self._conn.execute(
                 """
                 INSERT INTO weighings
                     (weigh_no, vehicle_no, customer, item, driver, site, note,
-                     loss_pct, loss_weight, unit_price, unit, price_unit,
+                     loss_pct, loss_kg, loss_weight, unit_price, unit, price_unit,
                      first_weight, first_time, second_weight, second_time,
-                     net_weight, amount, single_shot, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     net_weight, amount, single_shot, company_affil, manager,
+                     passengers, direction, seq_no, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     wno, vehicle_no.strip(), customer.strip(), item.strip(),
                     driver.strip(), site.strip(), note.strip(),
-                    float(loss_pct or 0), loss_w, float(unit_price or 0), unit, price_unit,
-                    w1, ts, w2, ts, net, amount, single, STATUS_DONE, ts,
+                    pct, float(loss_kg or 0), loss_w, float(unit_price or 0), unit, price_unit,
+                    w1, ts, w2, ts, net, amount, single,
+                    company_affil.strip(), manager.strip(), int(passengers or 0),
+                    (direction or "입고").strip() or "입고", seq, STATUS_DONE, ts,
                 ),
             )
             self._conn.commit()
@@ -481,9 +573,16 @@ class Database:
         unit_price: Optional[float] = None,
         note: Optional[str] = None,
         loss_pct: Optional[float] = None,
+        loss_kg: Optional[float] = None,
+        manager: Optional[str] = None,
+        passengers: Optional[int] = None,
+        direction: Optional[str] = None,
         when: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        """대기 중인 기록에 2차 중량을 넣고 실중량(감량 반영)/금액을 계산해 DONE 으로 바꾼다."""
+        """대기 중인 기록에 2차 중량을 넣고 실중량(감량 반영)/금액을 계산해 DONE 으로 바꾼다.
+
+        감량(kg)이 입력돼 있으면(|loss_kg|>0) 그 kg 을 우선 적용하고 감량%는 자동 계산해 저장한다.
+        """
         when = when or datetime.now()
         with self._lock:
             row = self._conn.execute("SELECT * FROM weighings WHERE id=?", (record_id,)).fetchone()
@@ -492,19 +591,29 @@ class Database:
             if row["status"] != STATUS_WAITING:
                 raise ValueError(f"weighing id {record_id} is not WAITING (status={row['status']})")
             price = float(row["unit_price"] if unit_price is None else unit_price)
-            pct = float(row["loss_pct"] or 0) if loss_pct is None else float(loss_pct)
-            net, loss_w = calc_final_net(row["first_weight"], second_weight, pct)
+            pct_in = float(row["loss_pct"] or 0) if loss_pct is None else float(loss_pct)
+            lkg_in = float(row["loss_kg"] or 0) if loss_kg is None else float(loss_kg or 0)
+            if loss_pct is not None and loss_kg is None:
+                lkg_in = 0.0
+            base = calc_net_weight(row["first_weight"], second_weight)
+            loss_w, pct = calc_loss_pair(base, pct_in, lkg_in)
+            net = max(0.0, round(base - loss_w, 3))
             amount = self._calc_amount(net, row["unit"], row["price_unit"], price)
             new_note = row["note"] if note is None else note
+            new_manager = row["manager"] if manager is None else manager.strip()
+            new_pass = row["passengers"] if passengers is None else int(passengers or 0)
+            new_dir = row["direction"] if direction is None else ((direction or "입고").strip() or "입고")
             self._conn.execute(
                 """
                 UPDATE weighings
-                   SET second_weight=?, second_time=?, loss_pct=?, loss_weight=?,
-                       net_weight=?, amount=?, unit_price=?, note=?, status=?
+                   SET second_weight=?, second_time=?, loss_pct=?, loss_kg=?, loss_weight=?,
+                       net_weight=?, amount=?, unit_price=?, note=?, manager=?, passengers=?,
+                       direction=?, status=?
                  WHERE id=?
                 """,
-                (float(second_weight), now_str(when), pct, loss_w, net, amount,
-                 price, new_note, STATUS_DONE, record_id),
+                (float(second_weight), now_str(when), pct, lkg_in, loss_w,
+                 net, amount, price, new_note, new_manager, new_pass, new_dir,
+                 STATUS_DONE, record_id),
             )
             self._conn.commit()
             out = self._conn.execute("SELECT * FROM weighings WHERE id=?", (record_id,)).fetchone()
@@ -525,7 +634,8 @@ class Database:
         """허용된 필드만 고친다 (차량·거래처·품목·기사·현장·비고·감량·중량·단가 정정)."""
         allowed = {
             "vehicle_no", "customer", "item", "driver", "site", "note",
-            "loss_pct", "first_weight", "second_weight", "unit_price",
+            "loss_pct", "loss_kg", "first_weight", "second_weight", "unit_price",
+            "company_affil", "manager", "passengers", "direction", "seq_no",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
@@ -543,14 +653,49 @@ class Database:
                 if w2 is None:
                     w2 = 0.0
                 w2 = float(updates.get("second_weight", w2))
-                pct = float(updates.get("loss_pct", row["loss_pct"] or 0))
+                if "loss_pct" in updates:
+                    lkg = 0.0 if "loss_kg" not in updates else float(updates["loss_kg"] or 0)
+                    pct_in = float(updates["loss_pct"] or 0)
+                elif "loss_kg" in updates:
+                    lkg = float(updates["loss_kg"] or 0)
+                    pct_in = 0.0
+                else:
+                    lkg = float(row["loss_kg"] or 0)
+                    pct_in = float(row["loss_pct"] or 0)
                 price = float(updates.get("unit_price", row["unit_price"] or 0))
-                net, loss_w = calc_final_net(w1, w2, pct)
+                base = calc_net_weight(w1, w2)
+                loss_w, pct = calc_loss_pair(base, pct_in, lkg)
+                net = max(0.0, round(base - loss_w, 3))
                 amount = self._calc_amount(net, row["unit"], row["price_unit"], price)
-                sets += ", loss_weight=?, net_weight=?, amount=?"
-                vals.extend([loss_w, net, amount])
+                sets += ", loss_pct=?, loss_kg=?, loss_weight=?, net_weight=?, amount=?"
+                vals.extend([pct, lkg, loss_w, net, amount])
             vals.append(record_id)
             self._conn.execute(f"UPDATE weighings SET {sets} WHERE id=?", vals)
+            self._conn.commit()
+            out = self._conn.execute("SELECT * FROM weighings WHERE id=?", (record_id,)).fetchone()
+        return self._row_to_dict(out)
+
+    def reopen_record(self, record_id: int) -> Dict[str, Any]:
+        """완료(DONE) 기록을 1차 계량 대기(WAITING) 상태로 되돌린다 (2차->1차).
+
+        2차 중량·2차 시각·실중량·금액을 지우고, 1차 중량은 그대로 둔다.
+        """
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM weighings WHERE id=?", (record_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"weighing id {record_id} not found")
+            if row["status"] != STATUS_DONE:
+                raise ValueError(f"weighing id {record_id} is not DONE (status={row['status']})")
+            self._conn.execute(
+                """
+                UPDATE weighings
+                   SET status=?, second_weight=NULL, second_time=NULL,
+                       net_weight=NULL, amount=NULL, single_shot=0, loss_weight=0,
+                       loss_pct=0
+                 WHERE id=?
+                """,
+                (STATUS_WAITING, record_id),
+            )
             self._conn.commit()
             out = self._conn.execute("SELECT * FROM weighings WHERE id=?", (record_id,)).fetchone()
         return self._row_to_dict(out)
@@ -767,9 +912,110 @@ class Database:
             ).fetchone()
         return int(row["c"])
 
+    # ------------------------------------------------------------------ #
+    # 차량등록 (vehicles) — 기본 차량번호·소속회사·거래처·품명·운전자·공차중량
+    # ------------------------------------------------------------------ #
+    def list_vehicles(self, keyword: str = "") -> List[Dict[str, Any]]:
+        """등록 차량 목록 (차량번호 순). keyword 가 있으면 차량번호·회사·거래처·품명·운전자 검색."""
+        sql = "SELECT * FROM vehicles"
+        params: List[Any] = []
+        kw = (keyword or "").strip()
+        if kw:
+            like = self._like(kw)
+            sql += (
+                " WHERE plate LIKE ? ESCAPE '\\' OR company_affil LIKE ? ESCAPE '\\'"
+                " OR customer LIKE ? ESCAPE '\\' OR item LIKE ? ESCAPE '\\'"
+                " OR driver LIKE ? ESCAPE '\\'"
+            )
+            params = [like] * 5
+        sql += " ORDER BY plate ASC"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def get_vehicle(self, plate: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM vehicles WHERE plate=?", ((plate or "").strip(),)
+            ).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def save_vehicle(
+        self,
+        plate: str,
+        *,
+        company_affil: str = "",
+        customer: str = "",
+        item: str = "",
+        driver: str = "",
+        manager: str = "",
+        tare_weight: float = 0.0,
+        passengers: int = 0,
+        direction: str = "입고",
+        note: str = "",
+        when: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """차량을 등록하거나(같은 차량번호면) 내용을 갱신한다."""
+        plate_s = (plate or "").strip()
+        if not plate_s:
+            raise ValueError("차량번호가 비어 있습니다")
+        ts = now_str(when)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO vehicles
+                    (plate, company_affil, customer, item, driver, manager,
+                     tare_weight, passengers, direction, note, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(plate) DO UPDATE SET
+                    company_affil=excluded.company_affil, customer=excluded.customer,
+                    item=excluded.item, driver=excluded.driver, manager=excluded.manager,
+                    tare_weight=excluded.tare_weight, passengers=excluded.passengers,
+                    direction=excluded.direction, note=excluded.note,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    plate_s, company_affil.strip(), customer.strip(), item.strip(),
+                    driver.strip(), manager.strip(), float(tare_weight or 0),
+                    int(passengers or 0), (direction or "입고").strip() or "입고",
+                    note.strip(), ts,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM vehicles WHERE plate=?", (plate_s,)
+            ).fetchone()
+        return self._row_to_dict(row)
+
+    def delete_vehicle(self, plate: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM vehicles WHERE plate=?", ((plate or "").strip(),)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def autocomplete_manager(self, limit: int = 100) -> List[str]:
+        """담당자 콤보 채움용 — 계량 기록과 차량등록에 나온 담당자 이름."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT manager AS v, COUNT(*) AS c FROM weighings "
+                "WHERE manager <> '' GROUP BY manager ORDER BY c DESC, v ASC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            vals = [r["v"] for r in rows]
+            rows2 = self._conn.execute(
+                "SELECT DISTINCT manager FROM vehicles WHERE manager <> '' ORDER BY manager LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        for r in rows2:
+            if r[0] not in vals:
+                vals.append(r[0])
+        return vals
+
 
 __all__ = [
     "Database", "DEFAULT_SETTINGS", "STATUS_WAITING", "STATUS_DONE",
     "calc_net_weight", "calc_loss_weight", "calc_final_net", "calc_net_amount",
-    "convert_weight", "now_str", "UNIT_TO_KG",
+    "calc_loss_pair", "convert_weight", "now_str", "UNIT_TO_KG",
 ]

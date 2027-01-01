@@ -1275,6 +1275,175 @@ def test_db_manual_weighing_one_step_and_price(db):
     assert db.get(sid2)["amount"] == 100000
 
 
+def test_v8_new_fields_saved_and_defaults(db):
+    """계량 관리 V8.0 — 소속회사·담당자·탑승인원·입/출구분·감량(kg)·순번 저장."""
+    from datetime import datetime
+    t = datetime(2027, 1, 2, 9, 30, 0)
+    rid = db.save_first_weighing(
+        "82가1234", 25000, customer="한국철강", item="고철", driver="김기사",
+        company_affil="한국철강", manager="김담당", passengers=2, direction="출고",
+        loss_kg=500, unit="kg", when=t,
+    )
+    rec = db.get(rid)
+    assert rec["company_affil"] == "한국철강" and rec["manager"] == "김담당"
+    assert rec["passengers"] == 2 and rec["direction"] == "출고"
+    assert rec["loss_kg"] == 500.0 and rec["seq_no"] == 1
+    assert rec["status"] == "WAITING" and rec["net_weight"] is None
+
+    # 감량(kg) 500 은 2차 완료 때도 그대로 kg 로 빠지고 감량%는 자동 계산된다
+    done = db.complete_second_weighing(
+        rid, 5000, manager="박담당", passengers=1, direction="입고", note="비고 수정",
+    )
+    assert done["status"] == "DONE"
+    assert done["loss_kg"] == 500.0 and done["loss_weight"] == 500.0
+    assert done["loss_pct"] == 2.5                # 500 / 20,000 x 100
+    assert done["net_weight"] == 19500.0
+    assert done["manager"] == "박담당" and done["passengers"] == 1
+    assert done["direction"] == "입고" and done["note"] == "비고 수정"
+
+    # 1회 단발·수동 저장도 새 필드를 받고, 감량(kg)을 우선 적용한다
+    sid = db.save_single_weighing(
+        "44라4444", 8000, company_affil="군산골재", manager="이담당",
+        passengers=1, direction="출고", loss_kg=400, when=t,
+    )
+    srec = db.get(sid)
+    assert srec["single_shot"] == 1 and srec["loss_kg"] == 400.0
+    assert srec["loss_weight"] == 400.0 and srec["net_weight"] == 7600.0
+    assert srec["loss_pct"] == 5.0
+    assert srec["company_affil"] == "군산골재" and srec["direction"] == "출고"
+
+    mid = db.save_manual_weighing(
+        "33가3333", 12000, 2000, customer="전주철강", item="고철",
+        company_affil="전주운수", manager="김담당", passengers=2,
+        direction="입고", loss_kg=500, when=t,
+    )
+    mrec = db.get(mid)
+    assert mrec["single_shot"] == 0 and mrec["net_weight"] == 9500.0
+    assert mrec["loss_weight"] == 500.0 and mrec["loss_pct"] == 5.0
+    assert mrec["company_affil"] == "전주운수" and mrec["passengers"] == 2
+
+
+def test_v8_update_record_loss_kg_and_reopen_record(db):
+    rid = db.save_manual_weighing(
+        "64바5555", 12400, 3900, customer="익산산업", item="알루미늄", loss_pct=5,
+        company_affil="익산운수", manager="김담당", passengers=2,
+    )
+    rec = db.get(rid)
+    assert rec["net_weight"] == 8075.0 and rec["loss_weight"] == 425.0
+
+    # 감량(kg) 850 으로 고치면 감량%도 10% 로 다시 계산된다
+    upd = db.update_record(
+        rid, loss_kg=850.0, note="수정", manager="박담당", passengers=3,
+        direction="출고", company_affil="익산운수2",
+    )
+    assert upd["loss_kg"] == 850.0 and upd["loss_weight"] == 850.0
+    assert upd["loss_pct"] == 10.0 and upd["net_weight"] == 7650.0
+    assert upd["manager"] == "박담당" and upd["passengers"] == 3
+    assert upd["direction"] == "출고" and upd["company_affil"] == "익산운수2"
+
+    # 감량(kg) 0 으로 고치면 감량 없음
+    upd2 = db.update_record(rid, loss_kg=0.0)
+    assert upd2["loss_weight"] == 0.0 and upd2["net_weight"] == 8500.0
+    assert upd2["loss_pct"] == 0.0
+
+    # 2차->1차 되돌리기: DONE -> WAITING, 2차 값 지움
+    back = db.reopen_record(rid)
+    assert back["status"] == "WAITING" and back["second_weight"] is None
+    assert back["second_time"] is None and back["net_weight"] is None
+    assert back["amount"] is None and back["single_shot"] == 0
+    assert back["first_weight"] == 12400.0 and back["vehicle_no"] == "64바5555"
+    assert db.count_waiting() == 1
+    with pytest.raises(ValueError):
+        db.reopen_record(rid)                       # 이미 WAITING 이면 오류
+    # 다시 2차 완료 가능
+    done = db.complete_second_weighing(rid, 3900, loss_kg=0)
+    assert done["status"] == "DONE" and done["net_weight"] == 8500.0
+
+
+def test_v8_vehicles_table_crud(db):
+    assert db.list_vehicles() == []
+    v = db.save_vehicle(
+        "82가1234", company_affil="한국철강", customer="한국철강", item="고철",
+        driver="김기사", manager="김담당", tare_weight=25000, passengers=1,
+        direction="입고", note="1번 차량",
+    )
+    assert v["plate"] == "82가1234" and v["tare_weight"] == 25000.0
+    assert v["passengers"] == 1 and v["direction"] == "입고"
+    # 담당자 목록(자동완성)에 차량등록 담당자가 들어간다
+    assert "김담당" in db.autocomplete_manager()
+    db.save_vehicle(
+        "77다3333", company_affil="군산골재", customer="군산골재", item="모래",
+        driver="박기사", tare_weight=18500, passengers=2, direction="출고",
+    )
+    assert [x["plate"] for x in db.list_vehicles()] == ["77다3333", "82가1234"]
+    # 같은 차량번호로 다시 저장하면 갱신(중복 없음)
+    db.save_vehicle("82가1234", company_affil="한국철강2", customer="새거래처",
+                    manager="김담당", tare_weight=24000, passengers=3, direction="출고")
+    assert len(db.list_vehicles()) == 2
+    v2 = db.get_vehicle("82가1234")
+    assert v2["company_affil"] == "한국철강2" and v2["tare_weight"] == 24000.0
+    assert v2["passengers"] == 3 and v2["direction"] == "출고"
+    # 검색
+    assert [x["plate"] for x in db.list_vehicles("군산")] == ["77다3333"]
+    assert [x["plate"] for x in db.list_vehicles("82가")] == ["82가1234"]
+    assert db.list_vehicles("없는차") == []
+    # 삭제
+    assert db.delete_vehicle("77다3333") is True
+    assert db.delete_vehicle("77다3333") is False
+    assert [x["plate"] for x in db.list_vehicles()] == ["82가1234"]
+    with pytest.raises(ValueError):
+        db.save_vehicle("  ")
+
+
+def test_v8_old_schema_gets_new_columns_and_vehicles_table(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "legacy_v8.db")
+    con = sqlite3.connect(path)
+    con.execute(
+        """
+        CREATE TABLE weighings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            weigh_no TEXT NOT NULL UNIQUE,
+            vehicle_no TEXT NOT NULL DEFAULT '',
+            customer TEXT NOT NULL DEFAULT '',
+            item TEXT NOT NULL DEFAULT '',
+            driver TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            unit_price REAL NOT NULL DEFAULT 0,
+            unit TEXT NOT NULL DEFAULT 'kg',
+            price_unit TEXT NOT NULL DEFAULT 'kg',
+            first_weight REAL NOT NULL,
+            first_time TEXT NOT NULL,
+            second_weight REAL,
+            second_time TEXT,
+            net_weight REAL,
+            amount INTEGER,
+            status TEXT NOT NULL DEFAULT 'WAITING',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    con.commit()
+    con.close()
+    db = Database(path)
+    cur = db._conn.execute("PRAGMA table_info(weighings)").fetchall()
+    cols = {r[1] for r in cur}
+    assert {"company_affil", "manager", "passengers", "direction", "loss_kg", "seq_no"} <= cols
+    tables = {r[0] for r in db._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "vehicles" in tables
+    rid = db.save_first_weighing(
+        "55나2222", 12000, company_affil="전주운수", manager="김담당",
+        passengers=2, direction="입고", loss_kg=1000,
+    )
+    done = db.complete_second_weighing(rid, 2000)
+    assert done["net_weight"] == 9000.0 and done["loss_weight"] == 1000.0
+    assert done["company_affil"] == "전주운수" and done["passengers"] == 2
+    db.save_vehicle("55나2222", tare_weight=12000)
+    assert db.get_vehicle("55나2222")["tare_weight"] == 12000.0
+    db.close()
+
+
 def test_three_part_slip_pdf_is_one_landscape_page(tmp_path):
     pytest.importorskip("PySide6")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

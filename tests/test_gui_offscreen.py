@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
-"""PySide6 GUI 헤드리스(offscreen) 테스트 — CAS 계량관리 v8.0 방식 UI.
+"""PySide6 GUI 헤드리스(offscreen) 테스트 — 「계량 관리 V8.0」 화면.
 
-실제 모니터 없이도 창을 만들고, 시뮬레이터 프레임을 받아
-좌측 상단 「1차계량 완료(체류)」 목록 · 분홍색 필수 칸(차량번호·품명·거래처) ·
-1차(F5)/2차(F6)/수동/계량(F8) 버튼과 단축키 · 우측 현황/LED · 계량완료내역 표,
-A4 가로 3연식 계량증명서 양식, show_price(단가·금액 표시) 토글까지 확인한다.
+실제 모니터 없이 창을 만들고 시뮬레이터 프레임을 받아 다음을 확인한다.
+  · 창 제목·메뉴(파일/기초자료/계량 현황)·좌 34% : 우 66% 배치
+  · 좌측 「1차 계량」/「계량 완료」 표 머리글과 내용
+  · 우측 3단 중량판(1차/2차/실 중량) · 2열 폼(분홍 칸 4개) · 버튼 2줄
+  · 맨 아래 검정 LED 판(노란 중량 · 빨간 7세그먼트 · 시계 · 안정등 · 트럭)
+  · F5/F6/F7/F4/F8/P 단축키와 각 버튼 동작, show_price(단가·금액) 토글,
+    차량등록·배차선택·2차->1차·1차삭제, 보고서/환경설정/통신 대화상자
 
     QT_QPA_PLATFORM=offscreen python3 -m pytest -q tests/test_gui_offscreen.py
 """
@@ -28,16 +31,16 @@ if str(ROOT) not in sys.path:
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QDate, Qt  # noqa: E402
+from PySide6.QtCore import QDate, QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
-from PySide6.QtCore import QEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QDialog, QFrame, QLabel, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox  # noqa: E402
 
 import exporter  # noqa: E402
 from database import Database  # noqa: E402
 from ui.main_window import (  # noqa: E402
-    DONE_HEADERS, PRICE_HEADERS, WAITING_HEADERS, MainWindow, _EditDialog,
+    DONE_HEADERS, PRICE_HEADERS, WAITING_HEADERS, MainWindow,
+    _DispatchDialog, _EditDialog, _VehicleDialog,
 )
 
 _APP = None
@@ -118,6 +121,7 @@ def gui(tmp_path):
     spy.install()
     db = Database(str(tmp_path / "gui.db"))
     win = MainWindow(db)
+    win.resize(1280, 760)
     win.show()
     pump(app, timeout=0.2)
     yield app, win, db, spy
@@ -131,7 +135,6 @@ def gui(tmp_path):
 
 
 def _stable_at(app, win, kg, timeout=4.0):
-    """시뮬레이터 목표 중량을 kg 로 두고 ST 안정까지 기다린다."""
     win._sim.set_target(kg, duration=0.1)
     ok = pump(
         app,
@@ -149,98 +152,96 @@ def _xy(win, widget):
     return p.x(), p.y()
 
 
+def _fill_pink(win, vehicle="82가1234", company="한국철강", item="고철", customer="한국철강"):
+    win.vehicle_edit.setText(vehicle)
+    win.company_edit.setText(company)
+    win.item_edit.setText(item)
+    win.customer_edit.setText(customer)
+
+
 # =========================================================================== #
-# 1. v8.0 화면 배치 — 좌측 상단 체류 목록 · 분홍 필수 칸 · 5개 버튼 · 우측 LED/표
+# 1. 화면 배치 — 사진(계량 관리 V8.0)과 같은 구조·라벨·색·버튼
 # =========================================================================== #
 def test_mainwindow_layout_v8(gui):
     app, win, db, spy = gui
 
-    # ---- 상단 메뉴·타이틀 배너 -------------------------------------------
-    assert win.tab_bar.count() == 3
-    assert [win.tab_bar.tabText(i) for i in range(3)] == ["차량계량", "보고서/검색", "환경설정"]
-    assert win.stack.currentIndex() == 0
-    assert win.title_label.text() == "전자저울 전북총판 차량계량 관리 시스템"
-    assert "차량계량 관리 시스템" in win.windowTitle()
+    # ---- 창 제목 · 메뉴 3개 -----------------------------------------------
+    assert win.windowTitle() == "계량 관리 V8.0"
+    menus = win.menuBar().actions()
+    assert [m.text() for m in menus] == ["파일(&F)", "기초자료(&I)", "계량 현황(&T)"]
 
-    # ---- 얇은 통신/장비 바: COM · 속도 · 연결 · 시뮬레이터 (조작 줄은 숨김) ----
-    assert win.comm.port_combo.isVisible()
-    assert win.comm.baud_combo.currentText() == "9600"
-    assert win.comm.connect_btn.isCheckable() and win.comm.connect_btn.isVisible()
-    assert win.comm.sim_btn.isCheckable() and win.comm.sim_btn.isVisible()
-    assert win.comm.sim_bar.isVisible() is False
+    file_items = [a.text() for a in win.menu_file.actions() if not a.isSeparator()]
+    assert file_items == ["통신 설정 / 연결...", "환경설정...", "시뮬레이터 켜기/끄기", "종료"]
+    base_items = [a.text() for a in win.menu_base.actions() if not a.isSeparator()]
+    assert base_items == ["차량등록..."]
+    status_items = [a.text() for a in win.menu_status.actions() if not a.isSeparator()]
+    assert status_items == ["보고서 / 기간조회 / 엑셀...", "계근표 미리보기 / PDF", "계근표 PDF로 저장..."]
+    assert win.act_sim.isCheckable()
 
-    # ---- 좌측 상단: 1차계량 완료(체류) 목록 --------------------------------
-    assert WAITING_HEADERS == ["No", "차량번호", "품명", "거래처", "1차중량", "1차시각"]
-    assert win.waiting_table.isVisible()
-    assert win.waiting_table.columnCount() == len(WAITING_HEADERS)
-    assert [win.waiting_table.horizontalHeaderItem(i).text() for i in range(6)] == WAITING_HEADERS
+    # ---- 좌측 상단 「1차 계량」 표 -----------------------------------------
+    assert WAITING_HEADERS == ["일자", "시간1", "차량 번호", "중량", "승원"]
+    assert win.waiting_header.text() == "1차 계량"
+    assert win.waiting_header.objectName() == "paneHeader"
+    assert win.waiting_table.objectName() == "classicTable"
+    assert win.waiting_table.columnCount() == 5
+    assert [win.waiting_table.horizontalHeaderItem(i).text() for i in range(5)] == WAITING_HEADERS
     assert win.waiting_table.rowCount() == 0
-    assert win.waiting_count_badge.isVisible()
-    assert win.waiting_count_badge.text() == "체류 0건"
-    assert win.waiting_edit_btn.text() == "수정"
-    assert win.waiting_delete_btn.text() == "삭제"
-    assert win.waiting_refresh_btn.text() == "새로고침"
-    labels = [lb.text() for lb in win.findChildren(QLabel)]
-    assert "1차계량 완료 (체류)" in labels
+    assert win.waiting_table.verticalHeader().isVisible() is True
 
-    # ---- 좌측 「차량정보」 입력 폼 · 분홍색 필수 칸 ------------------------
-    assert win.vehicle_panel.isVisible()
-    assert any(lb.text() == "차량정보" for lb in win.findChildren(QLabel))
-    assert win.mode_label.text() == "● 1차 대기"
-    assert win.mode_label.property("mode") == "first"
-    for e, name in (
-        (win.vehicle_edit, "vehicleEdit"),
-        (win.item_edit, "reqEdit"),
-        (win.customer_edit, "reqEdit"),
-    ):
-        assert e.objectName() == name
-        assert e.property("required") == "true"
-        assert e.isReadOnly() is False and e.isVisible()
-    from ui.style import STYLE
-    assert "QLineEdit#reqEdit" in STYLE and "#ffe0e6" in STYLE
-    assert "QLineEdit#vehicleEdit" in STYLE and "#ffe0e6" in STYLE
-    req_labels = [lb for lb in win.findChildren(QLabel) if lb.objectName() == "reqLabel"]
-    assert {lb.text() for lb in req_labels} == {"차량번호", "품명", "거래처"}
+    # ---- 좌측 하단 「계량 완료」 표 -----------------------------------------
+    assert DONE_HEADERS == ["시간2", "순번", "차량번호", "1차중량", "2차중량", "실중량"]
+    assert win.done_header.text() == "계량 완료"
+    assert win.done_table.columnCount() == 6
+    assert [win.done_table.horizontalHeaderItem(i).text() for i in range(6)] == DONE_HEADERS
+    assert win.done_table.rowCount() == 0
 
-    for e in (win.driver_edit, win.note_edit, win.loss_pct_edit, win.date_edit):
-        assert e.isVisible() and not e.isReadOnly()
-    assert win.date_edit.date().toString("yyyy-MM-dd") == datetime.now().strftime("%Y-%m-%d")
-    assert not hasattr(win, "site_edit")
-    assert win.loss_pct_edit.text() == "0"
-    assert win.loss_weight_label.text() == "0 kg"
-    assert win.net_label.text() == "-- kg"
-    # 차량번호 글씨가 다른 입력칸보다 크다
-    assert win.vehicle_edit.font().pointSize() > win.customer_edit.font().pointSize()
-
-    # 계량 표시 3칸(가로): 1차(공차)중량 / 2차(영차)중량 / 실중량 — 수동 ON 전에는 읽기전용
+    # ---- 우측 상단 3단 중량판 ----------------------------------------------
+    bars = [win.weight_first_bar, win.weight_second_bar, win.weight_net_bar]
+    assert [b.label.text() for b in bars] == ["1차 중량", "2차 중량", "실 중량"]
+    assert all(b.objectName() == "weightBar" for b in bars)
+    assert all(b.weight_edit.objectName() == "weightValue" for b in bars)
+    assert all(b.unit_label.text() == "KG" for b in bars)
+    assert win.first_weight_edit.text() == "0"
+    assert win.second_weight_edit.text() == "0"
+    assert win.net_value_edit.text() == "0"
     assert win.first_weight_edit.isReadOnly() is True
     assert win.second_weight_edit.isReadOnly() is True
+    assert win.net_value_edit.isReadOnly() is True
+    y1, y2, y3 = (_xy(win, b)[1] for b in bars)
+    assert y1 < y2 < y3
+
+    # ---- 우측 중단 입력 폼 --------------------------------------------------
+    labels = [lb.text() for lb in win.findChildren(QLabel)]
+    for text in ("일 자", "1차 시간", "2차 시간", "차량 번호", "소속 회사", "품 명",
+                 "거 래 처", "감량(kg)", "담당자", "비 고", "운전자", "순 번",
+                 "탑승 인원", "입/출구분"):
+        assert text in labels, text
+    for e in (win.vehicle_edit, win.company_edit, win.item_edit, win.customer_edit):
+        assert e.objectName() == "pinkEdit"
+        assert e.isVisible() and not e.isReadOnly()
+    from ui.style import STYLE
+    assert "QLineEdit#pinkEdit" in STYLE and "#f6dde2" in STYLE
+    assert "#9eb8e2" in STYLE and "#1b358f" in STYLE and "#f4f5dc" in STYLE
+
+    for e in (win.driver_edit, win.seq_edit, win.loss_kg_edit, win.passengers_edit):
+        assert e.isVisible() and e.isReadOnly() is False
     assert win.first_time_edit.isReadOnly() is True
     assert win.second_time_edit.isReadOnly() is True
-    assert win.first_time_edit.text() == "--:--:--" and win.second_time_edit.text() == "--:--:--"
-    assert win.first_unit_label.text() == "kg" and win.second_unit_label.text() == "kg"
-    assert "1차(공차)중량" in labels and "2차(영차)중량" in labels and "실중량" in labels
-    x1 = _xy(win, win.first_weight_edit)[0]
-    x2 = _xy(win, win.second_weight_edit)[0]
-    x3 = _xy(win, win.net_label)[0]
-    assert x1 < x2 < x3
-    frames = {f.objectName() for f in win.vehicle_panel.findChildren(QFrame)}
-    assert {"weightLight", "weightDark", "weightNet", "measureBox"} <= frames
-    assert win.first_weight_edit.parent().objectName() == "weightLight"
-    assert win.second_weight_edit.parent().objectName() == "weightDark"
-    assert win.net_label.parent().objectName() == "weightNet"
+    assert win.date_edit.date().toString("yyyy-MM-dd") == datetime.now().strftime("%Y-%m-%d")
+    assert win.loss_kg_edit.text() == "0"
+    assert win.passengers_edit.text() == "0"
+    assert win.direction_combo.currentText() == "입고"
+    assert [win.direction_combo.itemText(i) for i in range(win.direction_combo.count())] == ["입고", "출고"]
+    assert win.manager_combo.isEditable()
+    assert win.note_edit.toPlainText() == ""
 
-    # ---- 동작 버튼: [1차(F5)] [2차(F6)] [수동] [계량(F8)] / [전표 출력] [PDF] [초기화]
-    assert win.first_btn.text() == "1차(F5)"
-    assert win.second_btn.text() == "2차(F6)"
-    assert win.manual_btn.text() == "수동" and win.manual_btn.isCheckable()
-    assert win.manual_btn.isChecked() is False
-    assert win.measure_btn.text() == "계량(F8)"
-    assert win.print_btn.text() == "전표 출력"
-    assert win.pdf_btn.text() == "PDF"
-    assert win.clear_btn.text() == "초기화"
-    row1 = [win.first_btn, win.second_btn, win.manual_btn, win.measure_btn]
-    row2 = [win.print_btn, win.pdf_btn, win.clear_btn]
+    # ---- 우측 하단 버튼 2줄 --------------------------------------------------
+    row1 = [win.first_btn, win.second_btn, win.single_btn, win.cancel_btn, win.manual_btn]
+    row2 = [win.dispatch_btn, win.revert_btn, win.delete_first_btn, win.vehicle_btn, win.slip_btn]
+    assert [b.text() for b in row1] == ["1차(F5)", "2차(F6)", "1회(F7)", "취소(F4)", "수동"]
+    assert [b.text() for b in row2] == ["배차선택", "2차->1차", "1차삭제", "차량등록", "전표(P)"]
+    assert win.manual_btn.isCheckable() and win.manual_btn.isChecked() is False
+    assert all(b.objectName() == "classicBtn" for b in row1 + row2)
     assert all(b.isVisible() for b in row1 + row2)
     ys1 = [_xy(win, b)[1] for b in row1]
     ys2 = [_xy(win, b)[1] for b in row2]
@@ -249,125 +250,103 @@ def test_mainwindow_layout_v8(gui):
     assert max(ys1) - min(ys1) <= 2 and max(ys2) - min(ys2) <= 2
     assert max(ys1) < min(ys2)
     assert xs1 == sorted(xs1) and xs2 == sorted(xs2)
+    assert win.measure_btn.text() == "계량(F8)"
+    assert win.measure_btn.isVisible()
 
-    # ---- 단축키: F5 / F6 / F8 이 실제 QShortcut 으로 등록돼 있다 ------------
+    # ---- 단축키 ------------------------------------------------------------
     assert win.shortcut_first.key().toString() == "F5"
     assert win.shortcut_second.key().toString() == "F6"
+    assert win.shortcut_single.key().toString() == "F7"
+    assert win.shortcut_cancel.key().toString() == "F4"
     assert win.shortcut_measure.key().toString() == "F8"
-    assert win.shortcut_print.key().toString() == "F3"
+    assert win.shortcut_print.key().toString() == "Ctrl+P"
     assert all(sc.isEnabled() for sc in win._shortcuts)
 
-    # ---- 우측 상단: 현황 3단 + 램프 + 초대형 LED 중량판 ---------------------
-    assert win.status_col.isVisible()
-    assert win.mini_waiting.text() == "0건"
-    assert win.mini_done.text() == "0건"
-    assert win.mini_net.text() == "0 kg"
-    stat_labels = [lb.text() for lb in win.status_col.findChildren(QLabel)]
-    assert "체류차량 수" in stat_labels
-    assert "금일 계량수" in stat_labels
-    assert "금일 계량 총량" in stat_labels
-    assert win.lamps.isVisible()
-    assert win.lamps.conn_text.text() == "미연결"
-    assert set(win.lamps._dots.keys()) == {"conn", "ST", "US", "OL"}
-    assert all(not v for v in win.lamps._lamp_on.values())
-    assert win.lamps.tx_value.text() == "0" and win.lamps.rx_value.text() == "0"
-    assert win.banner.isVisible()
-    assert win.banner.weight_label.text() == "0"
-    assert win.banner.unit_label.text() == "kg"
-    assert win.banner.entry_label.text() == "차량대기"
-    assert win.banner.state_label.text() == "대기"
-    assert win.banner.badge is win.banner.state_label
+    # ---- 맨 아래 검정 LED 판 ------------------------------------------------
+    led = win.led_bar
+    assert led.isVisible()
+    assert led.title_label.text() == "중량"
+    assert led.weight_text() == "0"
+    assert re.match(r"^\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", led.time_display.text())
+    assert led.time_display.text()[:5] == datetime.now().strftime("%m-%d")
+    assert led.mode_label.text() == "CI-200"
+    assert led.state_label.text() == "대기"
+    assert led.truck.isVisible()
 
-    # ---- 배치 순서: 좌측 상단 체류 목록 → 그 아래 차량정보, 우측 상단 LED → 아래 완료 표
+    # ---- 배치 비율 · 위아래 순서 ---------------------------------------------
     wtx, wty = _xy(win, win.waiting_table)
-    vtx, vty = _xy(win, win.vehicle_panel)
     dtx, dty = _xy(win, win.done_table)
-    btx, bty = _xy(win, win.banner)
-    assert wty < vty                          # 체류 목록이 차량정보 위
-    assert wtx < dtx                          # 좌측 칼럼 / 우측 칼럼
-    assert bty < dty                          # LED 판이 완료 표 위
+    fpx, fpy = _xy(win, win.vehicle_edit)
+    bx, by = _xy(win, win.first_btn)
+    lx, ly = _xy(win, led)
+    assert wty < dty and dty < by              # 1차 계량 → 계량 완료 → 버튼
+    assert wtx == dtx and wtx < fpx            # 좌측 두 표가 같은 열, 폼은 오른쪽
+    assert fpy < by < ly                       # 폼 → 버튼 → LED 판
     left_w = win.left_panel.width()
     right_w = win.right_panel.width()
     ratio = left_w / float(left_w + right_w)
-    assert 0.33 <= ratio <= 0.43, ratio
+    assert 0.32 <= ratio <= 0.37, ratio
+    # 우측 3단 중량판이 폼 위에 있다
+    assert _xy(win, win.weight_first_bar)[1] < _xy(win, win.vehicle_edit)[1]
 
-    # ---- 우측 하단: 계량완료내역 ------------------------------------------
-    assert DONE_HEADERS == [
-        "No", "계량일자", "차량번호", "공차시간", "공차중량",
-        "영차시간", "영차중량", "실중량", "거래처", "품목",
-    ]
-    assert win.done_table.columnCount() == len(DONE_HEADERS) == 10
-    assert [win.done_table.horizontalHeaderItem(i).text() for i in range(10)] == DONE_HEADERS
-    assert win.done_edit_btn.text() == "수정"
-    assert win.done_reprint_btn.text() == "전표 재발행"
-    assert win.done_delete_btn.text() == "삭제"
-    assert win.done_search_btn.text() == "기간조회"
-    assert win.done_excel_btn.text() == "엑셀"
-    assert win.range_from.date() == QDate.currentDate()
-    assert win.range_to.date() == QDate.currentDate()
-
-    # ---- 맨 아래 상태바: 연결 배지 · 체류 건수 · 양식(기본 A4 3연식) · 시계 ---
-    assert win.conn_badge.text() == "미연결"
-    assert win.conn_badge.property("state") == "off"
-    assert win.status_waiting.text() == "체류 데이터 0건"
-    assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", win.clock_label.text())
-    assert win.clock_label.text()[:10] == datetime.now().strftime("%Y-%m-%d")
-    assert win.print_format_combo.currentData() == "A4_3"
-    assert win.print_format_combo.currentText() == "A4 3연식(가로)"
-    assert win.db.get_setting("print_format") == "A4_3"
-
-    # ---- 단가·금액은 기본 숨김(show_price=OFF) -----------------------------
+    # ---- 단가·금액은 기본 숨김(show_price=OFF) ------------------------------
     assert win.show_price is False
-    assert win.price_panel.isVisible() is False
+    assert all(not w.isVisible() for w in win.price_widgets)
     assert win.unit_price_edit.isVisible() is False
     assert win.amount_label.isVisible() is False
-    assert win.amount_label.text() == "0 원"
-    assert win.report_table.columnCount() == 10
-    assert "금액" not in win.summary_label.text()
+    assert win.done_table.columnCount() == 6
+    assert win.report_table.columnCount() == 6
     for h in WAITING_HEADERS + DONE_HEADERS:
         assert "금액" not in h and "단가" not in h
 
-    # ---- 보고서/검색 표 · 환경설정 -----------------------------------------
-    assert win.report_table.columnCount() == len(DONE_HEADERS)
-    assert "검색 결과가 없습니다" in win.summary_label.text()
-    assert win.set_company.text() == "전자저울 전북총판"
-    assert win.set_bizno.text() == "604-09-45608"
-    assert win.set_print_format.currentData() == "A4_3"
+    # ---- 기본 설정값 ---------------------------------------------------------
+    assert db.get_setting("print_format") == "A4_3"
+    assert win.print_format_combo.currentData() == "A4_3"
     assert win.set_show_price.isChecked() is False
-    assert "단가·금액 표시" in win.set_show_price.text()
     assert win.set_auto_print.isChecked() is True
     assert win.auto_print is True
+    assert win.set_company.text() == "전자저울 전북총판"
+    assert "검색 결과가 없습니다" in win.summary_label.text()
+
+    # 통신 조작부는 대화상자 안에만 있다 (메인 화면 사진에는 없음)
+    assert win.comm.sim_btn.isVisible() is False
+    win.open_comm_dialog()
+    pump(app, timeout=0.05)
+    assert win.comm_dialog.isVisible()
+    assert win.comm.port_combo.isVisible()
+    assert win.comm.baud_combo.currentText() == "9600"
+    assert win.comm.sim_bar.isVisible() is False
+    win.comm_close_btn.click()
+    assert win.comm_dialog.isVisible() is False
 
 
 # =========================================================================== #
-# 2. 단축키(F5/F6/F8) · 모드 표시 · 분홍 필수 칸 검증 · 시뮬레이터 LED/ST 가드
+# 2. 모드(F5/F6/F7/F4) · 수동 토글 · 분홍 칸 검증 · 시뮬레이터 LED/안정 가드
 # =========================================================================== #
-def test_shortcuts_modes_pink_validation_and_simulator(gui):
+def test_modes_validation_and_simulator(gui):
     app, win, db, spy = gui
 
-    # ---- 수동 버튼 → 수동 입력 모드, 가중치 칸 편집 가능 ---------------------
+    # ---- [수동] → 1차/2차 중량 칸 직접 편집 -------------------------------
     win.manual_btn.setChecked(True)
     pump(app, timeout=0.05)
-    assert win.mode == "manual"
-    assert win.mode_label.text() == "● 수동 입력"
     assert win.first_weight_edit.isReadOnly() is False
     assert win.second_weight_edit.isReadOnly() is False
+    assert win.first_weight_edit.property("manual") == "true"
+    assert win.weight_first_bar.weight_edit.isReadOnly() is False
+    assert win.net_value_edit.isReadOnly() is True      # 실중량은 항상 계산값
 
-    # ---- F5 키(QShortcut) → 1차 대기 모드 -----------------------------------
+    # ---- F5 → 1차 대기 (폼 비움) --------------------------------------------
+    win.vehicle_edit.setText("이전차량")
     QTest.keyClick(win, Qt.Key.Key_F5)
     pump(app, timeout=0.05)
-    assert win.mode == "first" and win.mode_label.text() == "● 1차 대기"
-    assert win.manual_btn.isChecked() is True     # 수동 토글은 유지
+    assert win.mode == "first"
+    assert win.vehicle_edit.text() == ""
 
-    # ---- 빈 분홍 필수 칸 → 경고 후 저장 안 함 --------------------------------
-    win._clear_form(silent=True)
-    win._set_mode("first")
+    # ---- 빈 분홍 칸 → 경고 후 저장 안 함 (차량번호 → 품명 → 거래처) ---------
     QTest.keyClick(win, Qt.Key.Key_F8)
     pump(app, timeout=0.05)
     assert spy.last("warning")[1] == "차량번호"
     assert db.count_waiting() == 0
-
-    # 차량번호만 채우면 품명, 그다음 거래처를 묻는다
     win.vehicle_edit.setText("82가1234")
     win._on_measure()
     assert spy.last("warning")[1] == "품명"
@@ -376,82 +355,86 @@ def test_shortcuts_modes_pink_validation_and_simulator(gui):
     assert spy.last("warning")[1] == "거래처"
     win.customer_edit.setText("한국철강")
 
-    # setChecked(True) 가 먼저였던 수동 모드를 끈다 → 다시 읽기전용 + 1차 대기
+    # 수동 끄기 → 읽기전용으로 돌아옴
     win.manual_btn.setChecked(False)
     pump(app, timeout=0.05)
-    assert win.mode == "first" and win.mode_label.text() == "● 1차 대기"
     assert win.first_weight_edit.isReadOnly() is True
     assert win.second_weight_edit.isReadOnly() is True
     assert win.first_weight_edit.property("manual") == "false"
 
-    # 저울 중량이 없으면 경고 "중량 없음"
+    # ---- 저울 중량이 없으면 "중량 없음" -------------------------------------
     n_before = len(spy.calls)
     win._on_measure()
     assert len(spy.calls) == n_before + 1
     assert spy.last("warning")[1] == "중량 없음"
     assert db.count_waiting() == 0
 
-    # F6: 체류차량이 없으면 안내 "2차 계량"
+    # ---- F6: 대기 차량 없으면 안내 ------------------------------------------
     QTest.keyClick(win, Qt.Key.Key_F6)
     pump(app, timeout=0.05)
     assert win.mode == "second"
     assert spy.last("information")[1] == "2차 계량"
     assert db.count_waiting() == 0
 
-    # ---- 시뮬레이터: LED 판·램프·배지 ---------------------------------------
-    QTest.keyClick(win, Qt.Key.Key_F5)
+    # ---- F7: 1회 계량 모드 ---------------------------------------------------
+    QTest.keyClick(win, Qt.Key.Key_F7)
+    pump(app, timeout=0.05)
+    assert win.mode == "single"
+    assert win.vehicle_edit.text() == ""        # 폼 비움
+
+    # ---- F4: 취소 → 입력 지우고 1차 대기 -------------------------------------
+    win.vehicle_edit.setText("취소차량")
+    QTest.keyClick(win, Qt.Key.Key_F4)
     pump(app, timeout=0.05)
     assert win.mode == "first"
-    # F5 가 폼을 비우므로 분홍 필수 칸을 다시 채워 둔다
-    win.vehicle_edit.setText("82가1234")
-    win.item_edit.setText("고철")
-    win.customer_edit.setText("한국철강")
+    assert win.vehicle_edit.text() == ""
+
+    # ---- 시뮬레이터: LED 판 · 상태 표시 -------------------------------------
+    QTest.keyClick(win, Qt.Key.Key_F5)
+    pump(app, timeout=0.05)
+    _fill_pink(win)
+    win.open_comm_dialog()                        # 시뮬레이터 조작부는 통신 설정 안
+    pump(app, timeout=0.05)
     win.comm.sim_btn.setChecked(True)
     assert win._sim is not None
     assert win.comm.sim_bar.isVisible() is True
     assert pump(app, lambda: win._last_frame is not None), "시뮬레이터 프레임이 도착하지 않음"
-    assert pump(app, lambda: win.conn_badge.text() == "정상", timeout=2.0)
-    assert win.conn_badge.property("state") == "on"
-    assert win.lamps.conn_text.text() == "연결됨"
-    assert win.lamps._lamp_on["conn"] is True
-    assert win.lamps._lamp_on["ST"] is True
-    assert win.lamps.rx_count > 0 and win.lamps.tx_count > 0
-    assert win.banner.weight_label.text() == "0"
-    assert win.banner.state_label.text() == "중량안정"
-    assert win.banner.entry_label.text() == "차량대기"
+    assert win.led_bar.mode_label.text() == "SIM"
+    assert win.led_bar.weight_text() == "0"
+    assert win.led_bar.state_label.text() == "안정"
+    assert win.act_sim.isChecked() is True
 
-    # 과부하(OL) -> LED 과부하, OL 램프, 계량 거부
+    # 과부하(OL) → LED "----", 상태 "과부하", 계량 거부
     win.comm.sim_overload_btn.setChecked(True)
     assert pump(app, lambda: win._last_frame.status == "OL", timeout=3.0)
-    assert win.banner.state_label.text() == "과부하"
-    assert win.banner.entry_label.text() == "차량진입"
-    assert win.banner.weight_label.text() == "--"
-    assert win.lamps._lamp_on["OL"] is True and win.lamps._lamp_on["ST"] is False
+    pump(app, timeout=0.1)
+    assert win.led_bar.weight_text() == "----"
+    assert win.led_bar.state_label.text() == "과부하"
     win._on_measure()
     assert spy.last("warning")[1] == "과부하 (OL)"
     assert db.count_waiting() == 0
 
-    # 불안정(US) -> US 램프, 계량 거부
+    # 불안정(US) → 상태 "불안정", 계량 거부
     win.comm.sim_unstable_btn.setChecked(True)
     assert win.comm.sim_overload_btn.isChecked() is False
     assert pump(app, lambda: win._last_frame.status == "US", timeout=3.0)
-    assert win.banner.state_label.text() == "불안정"
-    assert win.lamps._lamp_on["US"] is True and win.lamps._lamp_on["OL"] is False
+    pump(app, timeout=0.1)
+    assert win.led_bar.state_label.text() == "불안정"
     win._on_measure()
     assert spy.last("warning")[1] == "중량 불안정 (US)"
     assert db.count_waiting() == 0
 
-    # 영점 -> ST 0
+    # 영점 → ST 0
     win._on_sim_zero()
     assert pump(
         app,
         lambda: win._last_frame.status == "ST" and float(win._last_frame.weight) == 0.0,
         timeout=3.0,
     )
-    assert win.banner.weight_label.text() == "0"
-    assert win.banner.entry_label.text() == "차량대기"
+    pump(app, timeout=0.1)
+    assert win.led_bar.weight_text() == "0"
 
-    # 15,000 kg 진입 -> LED "15,000", 차량진입, 1차/2차 칸 실시간 연동
+    # 15,000 kg 진입 → LED "15,000" · 1차 중량 칸 실시간 연동
     win.comm.sim_target_combo.setCurrentText("15,000")
     win._sim.truck_duration = 0.15
     win.comm.sim_enter_btn.click()
@@ -461,25 +444,25 @@ def test_shortcuts_modes_pink_validation_and_simulator(gui):
         timeout=4.0,
     ), "15,000 kg 안정 실패"
     pump(app, timeout=0.1)
-    assert win.banner.weight_label.text() == "15,000"
-    assert win.banner.entry_label.text() == "차량진입"
+    assert win.led_bar.weight_text() == "15,000"
     assert win.first_weight_edit.text() == "15,000"
-    assert re.match(r"^\d{2}:\d{2}:\d{2}$", win.first_time_edit.text())
-    assert win.second_weight_edit.text() == "15,000"
+    assert re.match(r"^\d{2}:\d{2}$", win.first_time_edit.text())
 
-    # 시뮬레이터 끄면 조작 줄 숨김 + LED 판/램프/배지 초기화
+    # 시뮬레이터 끄기 → LED 초기화 + CI-200 표시
     win.comm.sim_btn.setChecked(False)
     pump(app, timeout=0.1)
     assert win._sim is None
     assert win.comm.sim_bar.isVisible() is False
-    assert win.banner.weight_label.text() == "0"
-    assert win.conn_badge.text() == "미연결"
-    assert win.first_weight_edit.text() == "--"
+    assert win.led_bar.weight_text() == "0"
+    assert win.led_bar.state_label.text() == "대기"
+    assert win.led_bar.mode_label.text() == "CI-200"
+    assert win.act_sim.isChecked() is False
+    assert win.first_weight_edit.text() == "0"
 
 
 # =========================================================================== #
-# 3. v8.0 전체 흐름: 1차(F5) → 입력 → 계량(F8) → 체류 클릭 → 2차(F6) → 계량(F8)
-#    → 완료 + 계량증명서 자동 출력 (A4 3연식)
+# 3. 전체 흐름: 1차(F5) → 입력 → 계량(F8) → 1차 대기 표 → 클릭(2차) → 계량(F8)
+#    → 완료 표 + A4 3연식 계량증명서 자동 출력
 # =========================================================================== #
 def test_full_flow_first_second_with_loss_and_auto_print(gui, monkeypatch):
     app, win, db, spy = gui
@@ -495,43 +478,45 @@ def test_full_flow_first_second_with_loss_and_auto_print(gui, monkeypatch):
     assert pump(app, lambda: win._last_frame is not None)
     _stable_at(app, win, 15000)
 
-    # ---- 1차(F5): 폼을 비우고 1차 대기 --------------------------------------
+    # ---- 1차(F5): 폼 비우고 1차 대기 ---------------------------------------
     win.vehicle_edit.setText("이전차량")
     QTest.keyClick(win, Qt.Key.Key_F5)
     pump(app, timeout=0.05)
     assert win.mode == "first" and win.vehicle_edit.text() == ""
 
-    # ---- 분홍 필수 칸 입력 후 계량(F8) --------------------------------------
-    win.vehicle_edit.setText("82가1234")
-    win.item_edit.setText("고철")
-    win.customer_edit.setText("한국철강")
+    # ---- 분홍 칸 + 추가 정보 입력 → 계량(F8) → 1차 대기 등록 ---------------
+    _fill_pink(win)
     win.driver_edit.setText("김기사")
-    win.note_edit.setText("1번 창고")
+    win.manager_combo.setCurrentText("김담당")
+    win.passengers_edit.setText("2")
+    win.direction_combo.setCurrentText("입고")
+    win.note_edit.setPlainText("1번 창고")
     win.measure_btn.click()
     pump(app, timeout=0.1)
 
     assert db.count_waiting() == 1
     rec = db.get_waiting()[0]
-    assert rec["vehicle_no"] == "82가1234" and rec["item"] == "고철" and rec["customer"] == "한국철강"
-    assert rec["driver"] == "김기사" and rec["note"] == "1번 창고"
+    assert rec["vehicle_no"] == "82가1234"
+    assert rec["company_affil"] == "한국철강"
+    assert rec["item"] == "고철" and rec["customer"] == "한국철강"
+    assert rec["driver"] == "김기사" and rec["manager"] == "김담당"
+    assert rec["passengers"] == 2 and rec["direction"] == "입고"
+    assert rec["note"] == "1번 창고"
     assert rec["first_weight"] == 15000.0 and rec["status"] == "WAITING"
+    assert rec["seq_no"] == 1
     assert printed == []                       # 1차 저장 때는 출력 없음
 
-    # 좌측 상단 체류 목록 6칸 + 배지 + 현황
+    # 「1차 계량」 표 5칸: 일자 | 시간1 | 차량 번호 | 중량 | 승원
     assert win.waiting_table.rowCount() == 1
-    assert win.waiting_table.item(0, 0).text() == "1"
-    assert win.waiting_table.item(0, 1).text() == "82가1234"
-    assert win.waiting_table.item(0, 2).text() == "고철"
-    assert win.waiting_table.item(0, 3).text() == "한국철강"
-    assert win.waiting_table.item(0, 4).text() == "15,000"
-    assert re.match(r"^\d{2}:\d{2}:\d{2}$", win.waiting_table.item(0, 5).text())
-    assert win.waiting_count_badge.text() == "체류 1건"
-    assert win.mini_waiting.text() == "1건"
-    assert win.status_waiting.text() == "체류 데이터 1건"
-    assert win.mode == "second" and win.mode_label.text() == "● 2차 대기"
-    assert "2차 계량 대상" in win.sel_label.text()
+    row = [win.waiting_table.item(0, c).text() for c in range(5)]
+    assert row[0] == datetime.now().strftime("%Y-%m-%d")
+    assert re.match(r"^\d{2}:\d{2}:\d{2}$", row[1])
+    assert row[2] == "82가1234"
+    assert row[3] == "15,000"
+    assert row[4] == "2"
+    assert win.mode == "second"                # 저장 후 바로 2차 대기로
 
-    # ---- 체류 목록에서 차량 클릭 → 폼 채움 + 2차 대기 ------------------------
+    # ---- 표에서 차량 클릭 → 폼 채움 + 2차 대기 ------------------------------
     win._clear_form(silent=True)
     win._set_mode("first")
     win.waiting_table.selectRow(0)
@@ -539,23 +524,24 @@ def test_full_flow_first_second_with_loss_and_auto_print(gui, monkeypatch):
     pump(app, timeout=0.05)
     assert win.mode == "second"
     assert win.vehicle_edit.text() == "82가1234"
-    assert win.item_edit.text() == "고철" and win.customer_edit.text() == "한국철강"
+    assert win.company_edit.text() == "한국철강"
+    assert win.item_edit.text() == "고철"
+    assert win.manager_combo.currentText() == "김담당"
+    assert win.passengers_edit.text() == "2"
     assert win.first_weight_edit.text() == "15,000"
     assert win._find_target_waiting()["id"] == rec["id"]
 
-    # ---- 출차 중량 5,000 kg (ST) → 2차 칸·실중량 미리보기 ---------------------
+    # ---- 출차 중량 5,000 kg (ST) → 2차 칸 · 실중량 미리보기 ------------------
     _stable_at(app, win, 5000)
     assert win.second_weight_edit.text() == "5,000"
-    assert win.net_label.text() == "10,000 kg"
-    assert win.loss_weight_label.text() == "0 kg"
+    assert win.net_value_edit.text() == "10,000"
 
-    # 감량 10% -> 감량중량 1,000 kg, 실중량 9,000 kg
-    win.loss_pct_edit.setText("10")
+    # 감량(kg) 1,000 → 실중량 9,000
+    win.loss_kg_edit.setText("1000")
     pump(app, timeout=0.05)
-    assert win.loss_weight_label.text() == "1,000 kg"
-    assert win.net_label.text() == "9,000 kg"
+    assert win.net_value_edit.text() == "9,000"
 
-    # ---- 2차(F6) → 계량(F8): 확인 대화상자 없이 완료 + 자동 출력 -------------
+    # ---- 2차(F6) → 계량(F8): 대화상자 없이 완료 + 자동 출력 ----------------
     QTest.keyClick(win, Qt.Key.Key_F6)
     pump(app, timeout=0.05)
     assert win.mode == "second"
@@ -569,34 +555,26 @@ def test_full_flow_first_second_with_loss_and_auto_print(gui, monkeypatch):
     done = done[0]
     assert done["id"] == rec["id"] and done["status"] == "DONE"
     assert done["second_weight"] == 5000.0
-    assert done["loss_pct"] == 10.0 and done["loss_weight"] == 1000.0
+    assert done["loss_kg"] == 1000.0 and done["loss_weight"] == 1000.0
+    assert done["loss_pct"] == 10.0
     assert done["net_weight"] == 9000.0 and done["amount"] == 0 and done["single_shot"] == 0
     assert done["note"] == "1번 창고"
     assert db.count_waiting() == 0
 
-    # 화면 갱신: 체류 0건, 완료 내역 1건(10칸), 현황 3단
+    # 화면 갱신: 1차 대기 0건, 계량 완료 1건(6칸)
     assert win.waiting_table.rowCount() == 0
-    assert win.waiting_count_badge.text() == "체류 0건"
     assert win.done_table.rowCount() == 1
-    row = [win.done_table.item(0, c).text() for c in range(len(DONE_HEADERS))]
-    assert row[0] == "1"
-    assert row[1] == datetime.now().strftime("%Y-%m-%d")
-    assert row[2] == "82가1234"
-    assert re.match(r"^\d{2}:\d{2}:\d{2}$", row[3])
-    assert row[4] == "15,000"
-    assert re.match(r"^\d{2}:\d{2}:\d{2}$", row[5])
-    assert row[6] == "5,000"
-    assert row[7] == "9,000"
-    assert row[8] == "한국철강" and row[9] == "고철"
-    assert win.mini_waiting.text() == "0건"
-    assert win.mini_done.text() == "1건"
-    assert win.mini_net.text() == "9,000 kg"
-    assert win.status_waiting.text() == "체류 데이터 0건"
-    assert "완료 기록" in win.sel_label.text() and "금액" not in win.sel_label.text()
+    drow = [win.done_table.item(0, c).text() for c in range(6)]
+    assert re.match(r"^\d{2}:\d{2}:\d{2}$", drow[0])
+    assert drow[1] == "1"
+    assert drow[2] == "82가1234"
+    assert drow[3] == "15,000"
+    assert drow[4] == "5,000"
+    assert drow[5] == "9,000"
     assert win.first_weight_edit.text() == "15,000"
     assert win.second_weight_edit.text() == "5,000"
-    assert win.net_label.text() == "9,000 kg"
-    assert win.mode == "first"                  # 비수동 모드는 완료 후 1차 대기로
+    assert win.net_value_edit.text() == "9,000"
+    assert win.mode == "first"
 
     # 자동 출력 1회 — 기본 양식 A4 3연식(가로) 계량증명서
     assert len(printed) == 1
@@ -605,9 +583,9 @@ def test_full_flow_first_second_with_loss_and_auto_print(gui, monkeypatch):
     assert "[공급자]" in html and "[  보관용  ]" in html and "[공급받는자]" in html
     assert "82가1234" in html and "9,000 kg" in html
     assert "금액" not in html and "단가" not in html
-    assert "자동 출력" in win.statusBar().currentMessage()
+    assert "자동 출력" in win.status_message
 
-    # 보고서/검색 탭에도 바로 반영된다 (오늘 범위)
+    # 보고서 검색에도 바로 반영
     win.date_from.setDate(win.date_to.date().addDays(-7))
     win._on_report_search(silent=True)
     assert win.report_table.rowCount() == 1
@@ -615,33 +593,33 @@ def test_full_flow_first_second_with_loss_and_auto_print(gui, monkeypatch):
     assert "실중량 합계 9,000 kg" in win.summary_label.text()
     assert "금액" not in win.summary_label.text()
 
-    # ---- 같은 차량으로 1차를 또 누르면 "2차로 전환할까요?" --------------------
-    rid2 = db.save_first_weighing("11가1111", 5000, customer="군산골재", item="모래", unit="kg")
-    win.loss_pct_edit.setText("0")
+    # ---- 같은 차량으로 1차를 또 누르면 "2차로 전환할까요?" -------------------
+    rid2 = db.save_first_weighing(
+        "11가1111", 5000, customer="군산골재", item="모래", unit="kg", when=None,
+    )
+    win.loss_kg_edit.setText("0")
+    win._set_mode("first")
     win.vehicle_edit.setText("11가1111")
     win.customer_edit.setText("군산골재")
     win.item_edit.setText("모래")
     _stable_at(app, win, 2000)
-    assert win.mode == "first"
     win._on_measure()
     assert spy.last("question")[1] == "미출차 기록 있음"
     assert win.mode == "second" and win._selected_waiting_id == rid2
-    assert db.get(rid2)["status"] == "WAITING"     # 자동 완료되지 않는다
+    assert db.get(rid2)["status"] == "WAITING"
     assert win.done_table.rowCount() == 1
-    # 이어서 2차 계량(F8)을 누르면 3,000 kg 으로 완료된다
     QTest.keyClick(win, Qt.Key.Key_F8)
     pump(app, timeout=0.1)
     rec2 = db.get(rid2)
     assert rec2["status"] == "DONE" and rec2["net_weight"] == 3000.0
     assert win.done_table.rowCount() == 2
-    assert win.mini_done.text() == "2건"
     assert len(printed) == 2
 
 
 # =========================================================================== #
-# 4. 체류 없는 2차 안내 · 체류/완료 표 클릭 · 수정/삭제 · F3/F5/F6/F8 단축키
+# 4. 표 클릭 · 수정 · 1차삭제 · 2차->1차 · 전표(P) · 배차선택 · 차량등록
 # =========================================================================== #
-def test_waiting_done_rows_edit_delete_and_function_keys(gui, monkeypatch):
+def test_tables_edit_revert_delete_and_print(gui, monkeypatch):
     app, win, db, spy = gui
     previews = []
     monkeypatch.setattr(
@@ -651,20 +629,24 @@ def test_waiting_done_rows_edit_delete_and_function_keys(gui, monkeypatch):
     now = datetime.now().replace(microsecond=0)
     r1 = db.save_first_weighing(
         "11가1111", 30000, customer="전주철강", item="고철", driver="이기사",
-        site="익산", unit="kg", when=now - timedelta(minutes=55),
+        company_affil="전주운수", manager="박담당", passengers=1,
+        unit="kg", when=now - timedelta(minutes=55),
     )
     db.complete_second_weighing(r1, 5200, when=now - timedelta(minutes=40))
     r2 = db.save_first_weighing(
         "64바5555", 12400, customer="익산산업", item="알루미늄", driver="최기사",
+        company_affil="익산운수", manager="김담당", passengers=2,
         unit="kg", when=now - timedelta(minutes=35),
     )
     db.complete_second_weighing(r2, 3900, loss_pct=5, when=now - timedelta(minutes=20))
     w1 = db.save_first_weighing(
         "82가1234", 25000, customer="한국철강", item="고철", driver="김기사",
+        company_affil="한국철강", manager="김담당", passengers=1,
         unit="kg", when=now - timedelta(minutes=15),
     )
-    db.save_first_weighing(
+    w2 = db.save_first_weighing(
         "77다3333", 18500, customer="군산골재", item="모래", driver="박기사",
+        company_affil="군산골재", manager="박담당", passengers=2, direction="출고",
         unit="kg", when=now - timedelta(minutes=5),
     )
     win.refresh_waiting()
@@ -672,138 +654,210 @@ def test_waiting_done_rows_edit_delete_and_function_keys(gui, monkeypatch):
     win._on_report_search(silent=True)
     pump(app, timeout=0.1)
 
-    # 체류 목록: 최신 1차가 위 (No 1 = 77다3333), 6칸
+    # ---- 「1차 계량」 표: 최신 1차가 위, 5칸 ---------------------------------
     assert win.waiting_table.rowCount() == 2
-    assert [win.waiting_table.item(0, c).text() for c in range(5)] == [
-        "1", "77다3333", "모래", "군산골재", "18,500",
-    ]
-    assert [win.waiting_table.item(1, c).text() for c in range(5)] == [
-        "2", "82가1234", "고철", "한국철강", "25,000",
-    ]
-    assert re.match(r"^\d{2}:\d{2}:\d{2}$", win.waiting_table.item(1, 5).text())
-    assert win.waiting_count_badge.text() == "체류 2건"
-    assert win.mini_waiting.text() == "2건"
-    assert win.mini_done.text() == "2건"
-    assert win.status_waiting.text() == "체류 데이터 2건"
-    # 금일 실중량 = 24,800 + 8,500*0.95=8,075 → 32,875
-    assert win.mini_net.text() == "32,875 kg"
+    assert [win.waiting_table.item(0, c).text() for c in (2, 3, 4)] == ["77다3333", "18,500", "2"]
+    assert [win.waiting_table.item(1, c).text() for c in (2, 3, 4)] == ["82가1234", "25,000", "1"]
+    assert re.match(r"^\d{4}-\d{2}-\d{2}$", win.waiting_table.item(0, 0).text())
+    assert re.match(r"^\d{2}:\d{2}:\d{2}$", win.waiting_table.item(0, 1).text())
 
-    # 계량완료내역: 최신 완료가 위, 감량 5% 반영된 실중량, 10칸
+    # ---- 「계량 완료」 표: 최신 완료가 위, 6칸 -------------------------------
     assert win.done_table.rowCount() == 2
     assert win.done_table.item(0, 2).text() == "64바5555"
-    assert win.done_table.item(0, 4).text() == "12,400"
-    assert win.done_table.item(0, 6).text() == "3,900"
-    assert win.done_table.item(0, 7).text() == "8,075"
-    assert win.done_table.item(0, 8).text() == "익산산업"
-    assert win.done_table.item(0, 9).text() == "알루미늄"
+    assert win.done_table.item(0, 3).text() == "12,400"
+    assert win.done_table.item(0, 4).text() == "3,900"
+    assert win.done_table.item(0, 5).text() == "8,075"      # 8,500 - 5% = 8,075
     assert win.done_table.item(1, 2).text() == "11가1111"
-    assert win.done_table.item(1, 7).text() == "24,800"
+    assert win.done_table.item(1, 5).text() == "24,800"
 
-    # 체류 행 클릭 -> 폼 자동 로드 + 2차 대기 모드 + 2차 대상 선택
+    # ---- 1차 대기 행 클릭 → 폼 로드 + 2차 대기 -------------------------------
     win._on_waiting_clicked(1, 0)
     pump(app, timeout=0.05)
     assert win.vehicle_edit.text() == "82가1234"
+    assert win.company_edit.text() == "한국철강"
     assert win.customer_edit.text() == "한국철강"
     assert win.item_edit.text() == "고철"
     assert win.first_weight_edit.text() == "25,000"
-    assert win.mode == "second" and win.mode_label.text() == "● 2차 대기"
+    assert win.mode == "second"
     assert win._find_target_waiting()["id"] == w1
-    assert "2차 계량 대상" in win.sel_label.text()
+    # 선택 행 머리글에 ▶ 표시
+    assert win.waiting_table.verticalHeaderItem(1).text() == "▶"
+    assert win.waiting_table.verticalHeaderItem(0).text() == ""
 
-    # 완료 행 클릭 -> 확정값이 폼에 표시
+    # ---- 완료 행 클릭 → 확정값이 폼·중량판에 표시 -----------------------------
     win.done_table.selectRow(0)
     win._on_done_clicked(0, 0)
+    pump(app, timeout=0.05)
     assert win._current_record["id"] == r2
     assert win._selected_waiting_id is None
     assert win.first_weight_edit.text() == "12,400"
     assert win.second_weight_edit.text() == "3,900"
-    assert win.loss_pct_edit.text() == "5"
-    assert win.net_label.text() == "8,075 kg"
-    assert "완료 기록" in win.sel_label.text()
+    assert win.loss_kg_edit.text() == "425"       # 8,500 x 5% = 425 kg
+    assert win.net_value_edit.text() == "8,075"
+    assert win.vehicle_edit.text() == "64바5555"
 
-    # 차량정보 수정 (대화상자 없이 같은 반영 경로를 검증)
+    # ---- 차량정보 수정 (감량 kg 변경) ---------------------------------------
     updated = win._apply_edit_done(r2, {
-        "vehicle_no": "64바5555", "customer": "익산산업", "item": "알루미늄",
-        "driver": "최기사", "site": "김제", "note": "수정함",
-        "loss_pct": 10.0, "first_weight": 12400.0, "second_weight": 3900.0,
+        "vehicle_no": "64바5555", "company_affil": "익산운수", "customer": "익산산업",
+        "item": "알루미늄", "driver": "최기사", "manager": "김담당",
+        "passengers": 3, "direction": "출고", "note": "수정함",
+        "loss_kg": 850.0, "first_weight": 12400.0, "second_weight": 3900.0,
     })
-    assert updated["site"] == "김제" and updated["note"] == "수정함"
-    assert updated["loss_pct"] == 10.0 and updated["loss_weight"] == 850.0
+    assert updated["note"] == "수정함" and updated["passengers"] == 3
+    assert updated["direction"] == "출고" and updated["loss_kg"] == 850.0
+    assert updated["loss_weight"] == 850.0 and updated["loss_pct"] == 10.0
     assert updated["net_weight"] == 7650.0
-    assert win.done_table.item(0, 7).text() == "7,650"
-    assert win.note_edit.text() == "수정함"
+    assert win.done_table.item(0, 5).text() == "7,650"
+    assert win.note_edit.toPlainText() == "수정함"
+    assert win.passengers_edit.text() == "3"
 
-    # 대화상자 위젯 자체도 값 검증을 한다
+    # ---- _EditDialog 자체 검증 ----------------------------------------------
     rec_r2 = db.get(r2)
     dlg = _EditDialog(rec_r2, win)
-    assert dlg.values()["loss_pct"] == 10.0
-    assert "unit_price" not in dlg.values()        # show_price OFF -> 단가 칸 없음
+    vals = dlg.values()
+    assert vals["loss_kg"] == 850.0 and vals["passengers"] == 3
+    assert "unit_price" not in vals              # show_price OFF → 단가 칸 없음
     dlg.w1.setText("abc")
     assert dlg.values() is None
-    # show_price ON 대화상자는 단가 칸을 포함한다
     dlg_price = _EditDialog(rec_r2, win, show_price=True)
     dlg_price.unit_price.setText("50")
     assert dlg_price.values()["unit_price"] == 50.0
     dlg_price.deleteLater()
     dlg.deleteLater()
-    # 체류(WAITING) 기록 대화상자는 2차 중량을 바꾸지 않는다
     rec_w1 = db.get(w1)
     dlg_w = _EditDialog(rec_w1, win)
     vals_w = dlg_w.values()
     assert "second_weight" not in vals_w and vals_w["vehicle_no"] == "82가1234"
     dlg_w.deleteLater()
 
-    # 삭제: 행 선택 후 [삭제] -> 확인 Yes -> 삭제
-    win.done_table.selectRow(0)
-    win._on_delete_done()
-    assert db.get(r2) is None
-    assert win.done_table.rowCount() == 1
-    assert win.mini_done.text() == "1건"
-
-    # 선택 없이 수정/삭제/전표 재발행을 누르면 안내만 하고 멈춘다
-    win.done_table.clearSelection()
-    win._on_edit_done()
-    assert spy.last("information")[1] == "차량정보 수정"
-    win._on_delete_done()
-    assert spy.last("information")[1] == "삭제"
-    win._on_reprint_done()
-    assert spy.last("information")[1] == "전표 재발행"
+    # ---- [1차삭제]: 1차 대기 행 선택 후 삭제 --------------------------------
+    win.waiting_table.selectRow(0)               # 77다3333
+    win._on_delete_first()
+    assert spy.last("question")[1] == "1차삭제"
+    assert db.get(w2) is None
+    assert win.waiting_table.rowCount() == 1
     win.waiting_table.clearSelection()
-    win._on_edit_waiting()
-    assert spy.last("information")[1] == "차량정보 수정"
+    win._on_delete_first()
+    assert spy.last("information")[1] == "1차삭제"
 
-    # 새로고침 버튼
-    win.waiting_refresh_btn.click()
-    assert "새로고침" in win.statusBar().currentMessage()
+    # ---- [2차->1차]: 완료 행 선택 후 1차 대기로 되돌리기 --------------------
+    win.done_table.selectRow(0)                 # 64바5555 (r2)
+    win._on_revert_to_first()
+    assert spy.last("question")[1] == "2차->1차"
+    back = db.get(r2)
+    assert back["status"] == "WAITING" and back["second_weight"] is None
+    assert back["net_weight"] is None and back["single_shot"] == 0
+    assert win.done_table.rowCount() == 1
+    assert win.waiting_table.rowCount() == 2
+    assert win.mode == "second" and win._current_record["id"] == r2
+    assert win.vehicle_edit.text() == "64바5555"
+    win.done_table.clearSelection()
+    win._on_revert_to_first()
+    assert spy.last("information")[1] == "2차->1차"
 
-    # F3: 선택 없음이면 안내 / 선택 기록이 있으면 미리보기(기본 A4 3연식)
+    # ---- 전표(P): 선택 기록 미리보기 (기본 A4 3연식) --------------------------
     win._clear_form()
-    win._on_report_search(silent=True)
-    win.done_table.selectRow(0)
+    win._on_print_ticket()
+    assert spy.last("information")[1] == "전표 출력"
+    win.done_table.selectRow(0)                 # 11가1111 (r1)
     win._on_done_clicked(0, 0)
     pump(app, timeout=0.05)
-    QTest.keyClick(win, Qt.Key.Key_F3)
+    win.slip_btn.click()
     pump(app, timeout=0.05)
     assert len(previews) == 1 and previews[0][0] == "A4_3"
-    assert "[공급자]" in previews[0][1]
+    assert "[공급자]" in previews[0][1] and "11가1111" in previews[0][1]
 
-    # F8 키: 중량 없음 경고가 뜨는지 -> 키 이벤트가 _on_measure 로 연결
+    # P 키: 텍스트 입력 칸이 아닐 때(표에 포커스) 전표 미리보기
+    win.done_table.setFocus()
+    pump(app, timeout=0.02)
+    assert QApplication.focusWidget() is win.done_table
+    win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_P, Qt.KeyboardModifier.NoModifier))
+    assert len(previews) == 2
+    # P 키를 입력 중인 차량번호 칸에 치면 전표가 뜨지 않는다
+    win.vehicle_edit.setFocus()
+    pump(app, timeout=0.02)
+    assert QApplication.focusWidget() is win.vehicle_edit
+    win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_P, Qt.KeyboardModifier.NoModifier))
+    assert len(previews) == 2
+
+    # ---- F8 키 이벤트 → _on_measure 연결 ------------------------------------
     QTest.keyClick(win, Qt.Key.Key_F5)
     pump(app, timeout=0.05)
     assert win.mode == "first" and win.vehicle_edit.text() == ""
     n_before = len(spy.calls)
     win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F8, Qt.KeyboardModifier.NoModifier))
     assert len(spy.calls) == n_before + 1 and spy.last("warning")[1] == "차량번호"
-    # F3: 선택 없음이면 안내
-    win._clear_form()
-    win.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F3, Qt.KeyboardModifier.NoModifier))
-    assert spy.last("information")[1] == "전표 출력"
+
+    # ---- 배차선택 대화상자: 등록 차량 / 1차 대기 목록 ------------------------
+    db.save_vehicle(
+        "82가1234", company_affil="한국철강", customer="한국철강", item="고철",
+        driver="김기사", manager="김담당", tare_weight=25000, passengers=1, direction="입고",
+    )
+    db.save_vehicle(
+        "99하9999", company_affil="새운수", customer="새거래처", item="비철",
+        driver="새기사", manager="이담당", tare_weight=9000, passengers=2, direction="출고",
+    )
+    dd = _DispatchDialog(db, win)
+    assert dd.vehicle_table.rowCount() == 2
+    assert dd.waiting_table.rowCount() == 2
+    dd.filter_edit.setText("99하")
+    assert dd.vehicle_table.rowCount() == 1 and dd.waiting_table.rowCount() == 0
+    dd.filter_edit.setText("")
+    dd._on_vehicle_double(0, 0)                  # 82가1234 (등록 차량, 1차 대기 있음)
+    assert dd.result_kind == "vehicle" and dd.result_value["plate"] == "82가1234"
+    dd.deleteLater()
+    win._apply_vehicle_record({"plate": "82가1234", "company_affil": "한국철강",
+                               "customer": "한국철강", "item": "고철", "driver": "김기사",
+                               "manager": "김담당", "tare_weight": 25000.0,
+                               "passengers": 1, "direction": "입고"})
+    assert win.mode == "second"
+    assert win.vehicle_edit.text() == "82가1234"
+    assert win.first_weight_edit.text() == "25,000"
+    # 대기 없는 등록 차량 → 폼 채우고 1차 대기
+    win._apply_vehicle_record({"plate": "99하9999", "company_affil": "새운수",
+                               "customer": "새거래처", "item": "비철", "driver": "새기사",
+                               "manager": "이담당", "tare_weight": 9000.0,
+                               "passengers": 2, "direction": "출고"})
+    assert win.mode == "first"
+    assert win.vehicle_edit.text() == "99하9999"
+    assert win.company_edit.text() == "새운수" and win.customer_edit.text() == "새거래처"
+    assert win.direction_combo.currentText() == "출고"
+
+    # ---- 차량등록 대화상자: 저장 · 검색 · 삭제 --------------------------------
+    vd = _VehicleDialog(db, win)
+    assert vd.table.rowCount() == 2
+    vd.plate_edit.setText("12가3456")
+    vd.company_edit.setText("전주운수")
+    vd.customer_edit.setText("전주철강")
+    vd.item_edit.setText("고철")
+    vd.driver_edit.setText("홍기사")
+    vd.manager_edit.setText("홍담당")
+    vd.tare_edit.setText("12,000")
+    vd.passengers_edit.setText("2")
+    vd.direction_combo.setCurrentText("출고")
+    vd._on_save()
+    saved = db.get_vehicle("12가3456")
+    assert saved["tare_weight"] == 12000.0 and saved["passengers"] == 2
+    assert saved["direction"] == "출고" and saved["company_affil"] == "전주운수"
+    assert vd.table.rowCount() == 3
+    vd.search_edit.setText("전주운수")
+    assert vd.table.rowCount() == 1
+    vd.search_edit.setText("")
+    assert vd.table.rowCount() == 3
+    vd.table.selectRow(0)
+    vd._on_row_clicked(0, 0)
+    assert vd.plate_edit.text() == "12가3456"
+    spy.question_answer = QMessageBox.StandardButton.Yes
+    vd._on_delete()
+    assert db.get_vehicle("12가3456") is None
+    assert vd.table.rowCount() == 2
+    vd.deleteLater()
 
 
 # =========================================================================== #
-# 5. 수동(1회계량) · 1회 단발 · 수동 1차/2차 · 자동 출력 ON/OFF
+# 5. 1회(F7) 계량 · 수동 입력(1차/2차 · 두 중량) · 자동 출력 ON/OFF
 # =========================================================================== #
-def test_manual_mode_single_shot_and_manual_two_step(gui, monkeypatch):
+def test_single_and_manual_flow(gui, monkeypatch):
     app, win, db, spy = gui
     printed = []
 
@@ -813,146 +867,123 @@ def test_manual_mode_single_shot_and_manual_two_step(gui, monkeypatch):
 
     monkeypatch.setattr(exporter, "print_html_silent", fake_print)
 
-    # ---- 수동 버튼 → 수동 입력 모드 ----------------------------------------
+    # ---- 1회(F7) + 수동: 한 번 잰 중량 + 감량(kg) ---------------------------
     win.manual_btn.setChecked(True)
     pump(app, timeout=0.05)
-    assert win.manual_btn.isChecked() is True
-    assert win.mode == "manual" and win.mode_label.text() == "● 수동 입력"
-    assert win.mode_label.property("mode") == "manual"
-    assert win.first_weight_edit.isReadOnly() is False
-    assert win.second_weight_edit.isReadOnly() is False
-    assert win.first_weight_edit.property("manual") == "true"
-
-    # 분홍 필수 칸 검증 (수동 모드)
-    win._clear_form(silent=True)
-    assert win.mode == "manual"
-    win.measure_btn.click()
+    QTest.keyClick(win, Qt.Key.Key_F7)
     pump(app, timeout=0.05)
+    assert win.mode == "single"
+    win._on_measure()                            # 빈 분홍 칸 → 경고
     assert spy.last("warning")[1] == "차량번호"
 
-    # ---- 1회계량: 1차중량 12,000 / 2차중량 2,000 → 실중량 10,000 ------------
-    win.vehicle_edit.setText("33가3333")
-    win.item_edit.setText("고철")
-    win.customer_edit.setText("전주철강")
-    win.first_weight_edit.setText("12,000")
-    win.second_weight_edit.setText("2,000")
+    _fill_pink(win, "44라4444", "군산골재", "모래", "군산골재")
+    win.first_weight_edit.setText("8,000")
+    win.second_weight_edit.setText("")
+    win.loss_kg_edit.setText("400")
     pump(app, timeout=0.05)
-    assert win.net_label.text() == "10,000 kg"
+    assert win.net_value_edit.text() == "7,600"
     win.measure_btn.click()
     pump(app, timeout=0.1)
 
-    rows = [r for r in db.search_done() if r["vehicle_no"] == "33가3333"]
-    assert len(rows) == 1
-    rec = rows[0]
+    single = db.search_done(vehicle_no="44라4444")[0]
+    assert single["single_shot"] == 1 and single["first_weight"] == 8000.0
+    assert single["second_weight"] == 0.0 and single["net_weight"] == 7600.0
+    assert single["loss_kg"] == 400.0 and single["loss_weight"] == 400.0
+    assert single["loss_pct"] == 5.0
+    assert win.done_table.rowCount() == 1
+    row0 = [win.done_table.item(0, c).text() for c in range(6)]
+    assert row0[2] == "44라4444" and row0[3] == "8,000"
+    assert row0[4] == "1회" and row0[5] == "7,600"
+    assert win.mode == "first"
+    assert printed == ["A4_3"]
+    assert "자동 출력" in win.status_message
+
+    # ---- 1회 + 수동: 두 중량(1차 12,000 / 2차 2,000) → 실중량 10,000 ---------
+    win.cancel_btn.click()
+    QTest.keyClick(win, Qt.Key.Key_F7)
+    pump(app, timeout=0.05)
+    _fill_pink(win, "33가3333", "전주철강", "고철", "전주철강")
+    win.first_weight_edit.setText("12,000")
+    win.second_weight_edit.setText("2,000")
+    win.loss_kg_edit.setText("0")
+    pump(app, timeout=0.05)
+    assert win.net_value_edit.text() == "10,000"
+    win.measure_btn.click()
+    pump(app, timeout=0.1)
+    rec = db.search_done(vehicle_no="33가3333")[0]
     assert rec["status"] == "DONE" and rec["single_shot"] == 0
     assert rec["first_weight"] == 12000.0 and rec["second_weight"] == 2000.0
     assert rec["net_weight"] == 10000.0 and rec["amount"] == 0
-    assert db.count_waiting() == 0
-    assert win.done_table.rowCount() == 1
-    assert win.done_table.item(0, 4).text() == "12,000"
-    assert win.done_table.item(0, 6).text() == "2,000"
-    assert win.done_table.item(0, 7).text() == "10,000"
-    assert win.mode == "manual"                    # 수동 입력 모드 유지
-    assert printed == ["A4_3"]
-    assert "자동 출력" in win.statusBar().currentMessage()
-
-    # ---- 1회 단발: 2차중량 비움 + 감량 5% → 8,000 → 7,600, single_shot=1 -----
-    win.clear_btn.click()
-    pump(app, timeout=0.05)
-    win.vehicle_edit.setText("44라4444")
-    win.item_edit.setText("모래")
-    win.customer_edit.setText("군산골재")
-    win.first_weight_edit.setText("8,000")
-    win.second_weight_edit.setText("")
-    win.loss_pct_edit.setText("5")
-    pump(app, timeout=0.05)
-    assert win.second_weight_edit.isReadOnly() is False
-    assert win.loss_weight_label.text() == "400 kg"
-    assert win.net_label.text() == "7,600 kg"
-    win.measure_btn.click()
-    pump(app, timeout=0.1)
-    single = [r for r in db.search_done() if r["vehicle_no"] == "44라4444"][0]
-    assert single["single_shot"] == 1 and single["first_weight"] == 8000.0
-    assert single["second_weight"] == 0.0 and single["net_weight"] == 7600.0
-    assert single["loss_weight"] == 400.0
-    assert win.done_table.rowCount() == 2
-    row0 = [win.done_table.item(0, c).text() for c in range(len(DONE_HEADERS))]
-    assert row0[2] == "44라4444" and row0[4] == "8,000"
-    assert row0[6] == "1회" and row0[7] == "7,600"
-    assert win.second_weight_edit.text() == "1회"
     assert len(printed) == 2
 
-    # 잘못된 수동 중량 -> 경고
+    # ---- 잘못된 수동 중량 → 경고 -------------------------------------------
+    win.cancel_btn.click()
+    QTest.keyClick(win, Qt.Key.Key_F7)
+    pump(app, timeout=0.05)
+    _fill_pink(win, "66다6666", "군산골재", "모래", "군산골재")
     win.first_weight_edit.setText("abc")
     win.measure_btn.click()
     pump(app, timeout=0.05)
     assert spy.last("warning")[1] == "1차 중량"
+    assert len(db.search_done(vehicle_no="66다6666")) == 0
 
-    # ---- 수동 OFF -> 읽기전용 + 1차 대기 ------------------------------------
-    win.manual_btn.setChecked(False)
-    pump(app, timeout=0.05)
-    assert win.mode == "first" and win.mode_label.text() == "● 1차 대기"
-    assert win.first_weight_edit.isReadOnly() is True
-    assert win.second_weight_edit.isReadOnly() is True
-    assert win.first_weight_edit.property("manual") == "false"
-
-    # ---- 수동 ON + 1차(F5) → 계량(F8) → 체류 등록, 2차도 수동 중량으로 완료 --
-    win.manual_btn.setChecked(True)
-    pump(app, timeout=0.05)
+    # ---- 수동 1차 → 대기 등록, 수동 2차 → 완료 -------------------------------
     QTest.keyClick(win, Qt.Key.Key_F5)
     pump(app, timeout=0.05)
     assert win.mode == "first"
-    win.vehicle_edit.setText("55나2222")
-    win.item_edit.setText("비철")
-    win.customer_edit.setText("한국철강")
+    _fill_pink(win, "55나2222", "한국철강", "비철", "한국철강")
     win.first_weight_edit.setText("20,000")
-    win.loss_pct_edit.setText("0")
+    win.loss_kg_edit.setText("0")
     pump(app, timeout=0.05)
     win.measure_btn.click()
     pump(app, timeout=0.1)
     assert db.count_waiting() == 1
     assert win.mode == "second"
+    assert win.first_weight_edit.text() == "20,000"
     win.second_weight_edit.setText("5,000")
     pump(app, timeout=0.05)
-    assert win.net_label.text() == "15,000 kg"
+    assert win.net_value_edit.text() == "15,000"
     win.measure_btn.click()
     pump(app, timeout=0.1)
-    rec2 = [r for r in db.search_done() if r["vehicle_no"] == "55나2222"][0]
-    assert rec2["net_weight"] == 15000.0 and rec2["status"] == "DONE"
-    assert win.mode == "manual"
+    done2 = db.search_done(vehicle_no="55나2222")[0]
+    assert done2["net_weight"] == 15000.0 and done2["status"] == "DONE"
     assert len(printed) == 3
 
-    # ---- auto_print OFF -> 완료해도 자동 출력 안 함 --------------------------
+    # ---- 수동 OFF → 읽기전용 ------------------------------------------------
+    win.manual_btn.setChecked(False)
+    pump(app, timeout=0.05)
+    assert win.first_weight_edit.isReadOnly() is True
+    assert win.second_weight_edit.isReadOnly() is True
+
+    # ---- auto_print OFF → 완료해도 자동 출력 안 함 ---------------------------
     db.set_setting("auto_print", "0")
     win._apply_settings_flags()
     assert win.auto_print is False
-    win.clear_btn.click()
+    win.manual_btn.setChecked(True)
+    QTest.keyClick(win, Qt.Key.Key_F7)
     pump(app, timeout=0.05)
-    win.vehicle_edit.setText("66다6666")
-    win.item_edit.setText("모래")
-    win.customer_edit.setText("군산골재")
+    _fill_pink(win, "88사8888", "군산골재", "모래", "군산골재")
     win.first_weight_edit.setText("5,000")
     win.second_weight_edit.setText("")
-    win.loss_pct_edit.setText("0")
+    win.loss_kg_edit.setText("0")
     pump(app, timeout=0.05)
     win.measure_btn.click()
     pump(app, timeout=0.1)
     assert len(printed) == 3
-    assert "자동 출력" not in win.statusBar().currentMessage()
-    assert db.search_done(vehicle_no="66다6666")
+    assert "자동 출력" not in win.status_message
+    assert db.search_done(vehicle_no="88사8888")
 
 
 # =========================================================================== #
-# 6. show_price 토글 — 화면·표·환경설정·계량증명서·엑셀에 단가·금액 숨김/표시
+# 6. show_price 토글 — 폼·표·환경설정·계량증명서·엑셀
 # =========================================================================== #
 def test_show_price_toggle_hides_and_shows_price_ui(gui, tmp_path):
     app, win, db, spy = gui
     from openpyxl import load_workbook
 
     assert win.show_price is False
-    assert win.price_panel.isVisible() is False
+    assert all(not w.isVisible() for w in win.price_widgets)
 
-    # OFF 상태에서 저장한 기록(단가 100) — 화면·표에는 금액이 보이지 않는다
     rid = db.save_manual_weighing(
         "82가1234", 12000, 2000, customer="한국철강", item="고철", loss_pct=5,
         unit_price=100,
@@ -963,65 +994,59 @@ def test_show_price_toggle_hides_and_shows_price_ui(gui, tmp_path):
     win._on_report_search(silent=True)
     pump(app, timeout=0.05)
 
-    assert win.done_table.columnCount() == 10
-    assert win.report_table.columnCount() == 10
-    assert [win.done_table.horizontalHeaderItem(i).text() for i in range(10)] == DONE_HEADERS
-    row_texts = [win.done_table.item(0, c).text() for c in range(10)]
+    assert win.done_table.columnCount() == 6
+    assert win.report_table.columnCount() == 6
+    row_texts = [win.done_table.item(0, c).text() for c in range(6)]
     assert "950,000" not in row_texts and "100" not in row_texts
     assert "금액" not in win.summary_label.text()
 
-    # ---- 환경설정에서 단가·금액 표시 ON -------------------------------------
-    win.tab_bar.setCurrentIndex(2)
+    # ---- 환경설정 대화상자에서 단가·금액 표시 ON ---------------------------------
+    win.open_settings_dialog()
     pump(app, timeout=0.05)
-    assert win.set_show_price.isVisible() and win.set_show_price.isChecked() is False
+    assert win.settings_dialog.isVisible()
+    assert win.set_show_price.isChecked() is False
     win.set_show_price.setChecked(True)
     win._on_save_settings()
     pump(app, timeout=0.05)
     assert db.get_setting("show_price") == "1"
     assert win.show_price is True
-    assert win.price_panel.isHidden() is False
-    assert win.unit_price_edit.isHidden() is False
-    assert win.amount_label.isHidden() is False
+    assert win.unit_price_label.isVisible() and win.unit_price_edit.isVisible()
+    assert win.amount_title_label.isVisible() and win.amount_label.isVisible()
 
-    # 표 열: 단가·금액 2열 추가 (12칸)
-    assert win.done_table.columnCount() == 12
-    assert win.report_table.columnCount() == 12
-    assert [win.done_table.horizontalHeaderItem(i).text() for i in range(12)] == DONE_HEADERS + PRICE_HEADERS
-    assert [win.report_table.horizontalHeaderItem(i).text() for i in range(12)] == DONE_HEADERS + PRICE_HEADERS
+    # 표 열: 단가·금액 2열 추가 (8칸)
+    assert win.done_table.columnCount() == 8
+    assert win.report_table.columnCount() == 8
+    assert [win.done_table.horizontalHeaderItem(i).text() for i in range(8)] == DONE_HEADERS + PRICE_HEADERS
+    assert [win.report_table.horizontalHeaderItem(i).text() for i in range(8)] == DONE_HEADERS + PRICE_HEADERS
     assert PRICE_HEADERS == ["단가", "금액"]
-    assert win.done_table.item(0, 10).text() == "100"
-    assert win.done_table.item(0, 11).text() == "950,000"
-    assert win.report_table.item(0, 10).text() == "100"
-    assert win.report_table.item(0, 11).text() == "950,000"
+    assert win.done_table.item(0, 6).text() == "100"
+    assert win.done_table.item(0, 7).text() == "950,000"
+    assert win.report_table.item(0, 6).text() == "100"
+    assert win.report_table.item(0, 7).text() == "950,000"
     assert "금액 합계 950,000 원" in win.summary_label.text()
+    win.settings_dialog.close()
 
-    # ---- 메인 폼: 단가 입력 → 금액 자동 계산 미리보기 ------------------------
-    win.tab_bar.setCurrentIndex(0)
-    pump(app, timeout=0.05)
-    assert win.price_panel.isVisible() is True
-    assert win.unit_price_edit.isVisible() is True
-    assert win.amount_label.isVisible() is True
+    # ---- 메인 폼: 단가 입력 → 금액 미리보기 ------------------------------------
     win.manual_btn.setChecked(True)
     pump(app, timeout=0.05)
-    win._clear_form(silent=True)
-    win.vehicle_edit.setText("77다3333")
-    win.item_edit.setText("고철")
-    win.customer_edit.setText("익산산업")
+    QTest.keyClick(win, Qt.Key.Key_F7)
+    pump(app, timeout=0.05)
+    _fill_pink(win, "77다3333", "익산산업", "고철", "익산산업")
     win.first_weight_edit.setText("12000")
     win.second_weight_edit.setText("2000")
-    win.loss_pct_edit.setText("5")
+    win.loss_kg_edit.setText("500")
     win.unit_price_edit.setText("100")
     pump(app, timeout=0.05)
-    assert win.net_label.text() == "9,500 kg"
-    assert win.amount_label.text() == "950,000 원"
+    assert win.net_value_edit.text() == "9,500"
+    assert win.amount_label.text() == "950,000"
 
     win.measure_btn.click()
     pump(app, timeout=0.1)
     rec = db.search_done(vehicle_no="77다3333")[0]
     assert rec["unit_price"] == 100.0 and rec["amount"] == 950000
     assert win.done_table.rowCount() == 2
-    row0 = [win.done_table.item(0, c).text() for c in range(12)]
-    assert row0[2] == "77다3333" and row0[10] == "100" and row0[11] == "950,000"
+    row0 = [win.done_table.item(0, c).text() for c in range(8)]
+    assert row0[2] == "77다3333" and row0[6] == "100" and row0[7] == "950,000"
 
     # 계량증명서(3연식)·엑셀에도 단가·금액이 들어간다
     html, fmt = win._build_ticket(rec)
@@ -1034,31 +1059,27 @@ def test_show_price_toggle_hides_and_shows_price_ui(gui, tmp_path):
     headers = [ws.cell(row=4, column=c).value for c in range(1, 15)]
     assert headers[10] == "단가" and headers[11] == "금액"
 
-    # ---- 다시 OFF: 단가·금액 UI·열·문서에서 모두 사라진다 --------------------
-    win.tab_bar.setCurrentIndex(2)
+    # ---- 다시 OFF: UI·열·문서에서 모두 사라진다 ---------------------------------
+    win.open_settings_dialog()
     pump(app, timeout=0.05)
     win.set_show_price.setChecked(False)
     win._on_save_settings()
     pump(app, timeout=0.05)
     assert db.get_setting("show_price") == "0" and win.show_price is False
-    assert win.price_panel.isHidden() is True
-    win.tab_bar.setCurrentIndex(0)
-    pump(app, timeout=0.05)
-    assert win.price_panel.isVisible() is False
-    assert win.unit_price_edit.isVisible() is False
-    assert win.amount_label.isVisible() is False
-    assert win.done_table.columnCount() == 10
-    assert win.report_table.columnCount() == 10
-    assert [win.done_table.horizontalHeaderItem(i).text() for i in range(10)] == DONE_HEADERS
+    assert all(not w.isVisible() for w in win.price_widgets)
+    assert win.done_table.columnCount() == 6
+    assert win.report_table.columnCount() == 6
+    assert [win.done_table.horizontalHeaderItem(i).text() for i in range(6)] == DONE_HEADERS
     assert "금액" not in win.summary_label.text()
     html_off, _ = win._build_ticket(rec)
     assert ">단 가<" not in html_off and "950,000" not in html_off
+    win.settings_dialog.close()
 
 
 # =========================================================================== #
-# 7. 보고서/검색 탭 · 인쇄 양식 전환 · PDF · 환경설정 저장 · 탭 복귀
+# 7. 보고서/기간조회/엑셀 대화상자 · 인쇄 양식 · 환경설정 저장 · 메뉴 동작
 # =========================================================================== #
-def test_report_tab_print_formats_pdf_and_settings(gui, tmp_path, monkeypatch):
+def test_report_dialog_print_formats_and_settings(gui, tmp_path, monkeypatch):
     app, win, db, spy = gui
     previews = []
     monkeypatch.setattr(
@@ -1082,12 +1103,11 @@ def test_report_tab_print_formats_pdf_and_settings(gui, tmp_path, monkeypatch):
     db.complete_second_weighing(r2, 2500, when=now - timedelta(minutes=20))
     win.refresh_waiting()
     win.refresh_done()
-    win._on_report_search(silent=True)
 
-    # ---- 보고서/검색 탭 전환 ------------------------------------------------
-    win.tab_bar.setCurrentIndex(1)
+    # ---- 계량 현황 → 보고서 / 기간조회 / 엑셀 --------------------------------
+    win.act_report.trigger()
     pump(app, timeout=0.1)
-    assert win.stack.currentIndex() == 1
+    assert win.report_dialog.isVisible()
     win._set_default_report_range()
     win._on_report_search()
     assert win.report_table.rowCount() == 2
@@ -1100,9 +1120,9 @@ def test_report_tab_print_formats_pdf_and_settings(gui, tmp_path, monkeypatch):
     win._on_report_search()
     assert win.report_table.rowCount() == 1
     assert win.report_table.item(0, 2).text() == "82가1234"
-    assert win.report_table.item(0, 4).text() == "25,000"
-    assert win.report_table.item(0, 6).text() == "9,500"
-    assert win.report_table.item(0, 7).text() == "13,950"
+    assert win.report_table.item(0, 3).text() == "25,000"
+    assert win.report_table.item(0, 4).text() == "9,500"
+    assert win.report_table.item(0, 5).text() == "13,950"
     win.flt_vehicle.setText("없는차량")
     win._on_report_search()
     assert win.report_table.rowCount() == 0
@@ -1113,13 +1133,13 @@ def test_report_tab_print_formats_pdf_and_settings(gui, tmp_path, monkeypatch):
     win.month_btn.click()
     assert win.report_table.rowCount() == 2
 
-    # 보고서 표 클릭 -> 폼 로드 + 현재 기록
+    # 보고서 표 클릭 → 폼 로드 + 현재 기록
     win.report_table.selectRow(1)
     win._on_report_clicked(1, 0)
     assert win._current_record is not None
     assert win.vehicle_edit.text() == "82가1234"
 
-    # ---- 계량증명서 양식: 기본 A4 3연식(가로) -------------------------------
+    # ---- 계량증명서 양식: 기본 A4 3연식(가로) ---------------------------------
     win._current_record = db.get(r1)
     html, fmt = win._build_ticket(win._current_record)
     assert fmt == "A4_3"
@@ -1170,26 +1190,25 @@ def test_report_tab_print_formats_pdf_and_settings(gui, tmp_path, monkeypatch):
         assert p.exists() and p.stat().st_size > 800
         assert p.read_bytes()[:4] == b"%PDF"
 
-    # 목록 HTML (보고서 검색 결과 2건, show_price OFF -> 10칸)
+    # 목록 HTML (show_price OFF -> 단가·금액 없음, 엑셀/목록 양식은 기존 10칸)
     html_list = build_list_html(win._search_results, db.get_settings())
     assert "금액" not in html_list and "단가" not in html_list
     assert html_list.count("<th>") == 10
 
-    # F3 -> 기본 양식(A4 3연식) 미리보기
+    # 계량 현황 → 계근표 미리보기 / PDF (선택 기록 r1)
     win._current_record = db.get(r1)
-    QTest.keyClick(win, Qt.Key.Key_F3)
+    win.act_slip_preview.trigger()
     pump(app, timeout=0.05)
     assert previews == ["A4_3"]
 
-    # ---- 엑셀 내보내기 (show_price OFF -> 12열) ------------------------------
+    # ---- 엑셀 내보내기 (show_price OFF -> 12열) --------------------------------
     xlsx = tmp_path / "out.xlsx"
     exporter.export_excel(win._search_results, str(xlsx), db.get_settings())
     assert xlsx.exists() and xlsx.stat().st_size > 3000
 
-    # ---- 환경설정 저장 + 타이틀 배너 회사명 반영 -------------------------------
-    win.tab_bar.setCurrentIndex(2)
+    # ---- 환경설정 저장 ---------------------------------------------------------
+    win.open_settings_dialog()
     pump(app, timeout=0.1)
-    assert win.stack.currentIndex() == 2
     win.set_company.setText("전자저울 전북총판")
     win.set_phone.setText("063-717-5033")
     win.set_fax.setText("063-717-5034")
@@ -1204,21 +1223,15 @@ def test_report_tab_print_formats_pdf_and_settings(gui, tmp_path, monkeypatch):
     assert win.auto_print is False
     assert win.db.next_weigh_no().startswith("WB-")
     assert win.print_format_combo.currentData() == win.db.get_setting("print_format")
-    assert win.title_label.text() == "전자저울 전북총판 차량계량 관리 시스템"
+    assert win.windowTitle() == "계량 관리 V8.0"        # 창 제목은 사진 그대로
+    win.settings_dialog.close()
+    win.report_dialog.close()
 
-    win.set_company.setText("테스트상사")
-    win._on_save_settings()
-    assert win.title_label.text() == "테스트상사 차량계량 관리 시스템"
-    win.set_company.setText("전자저울 전북총판")
-    win._on_save_settings()
-    assert win.title_label.text() == "전자저울 전북총판 차량계량 관리 시스템"
-
-    # ---- 차량계량 탭으로 돌아오면 자동 새로고침 --------------------------------
-    win.tab_bar.setCurrentIndex(0)
-    pump(app, timeout=0.1)
-    assert win.stack.currentIndex() == 0
-    assert win.waiting_table.rowCount() == 0
-    assert win.done_table.rowCount() == 2
+    # ---- 메뉴: 기초자료 → 차량등록... (모달 대화상자를 exec 대신 가로채 확인) ----
+    opened = []
+    monkeypatch.setattr(_VehicleDialog, "exec", lambda self: opened.append(self) or 0)
+    win.act_vehicle.trigger()
+    assert len(opened) == 1
 
 
 if __name__ == "__main__":

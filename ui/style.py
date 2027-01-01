@@ -1,616 +1,407 @@
 # -*- coding: utf-8 -*-
-"""PySide6 UI 공통 스타일시트 — CAS 계량관리 v8.0 방식(1차/2차/수동 → 계량) 배치.
+"""PySide6 UI 스타일 — CAS 「계량 관리 V8.0」 고전 Windows 테마.
 
-화면 배치
----------
-- 좌측 상단: 「1차계량 완료(체류)」 목록 + 체류 N건 배지
-- 좌측 중단: 차량정보 입력 폼 — 분홍색 필수 칸(차량번호·품명·거래처)
-             (+ show_price=ON 일 때만 단가·금액)
-- 좌측 하단: 1차(공차)중량 / 2차(영차)중량 / 실중량 박스 + 버튼
-             [1차(F5)] [2차(F6)] [수동] [계량(F8)] / [전표 출력] [PDF] [초기화]
-- 우측 상단: 현황 3단(체류차량 수·금일 계량수·금일 계량 총량) + LED 램프 + 초대형 LED 중량판
-- 우측 하단: 「계량완료내역」 표 (수정·전표 재발행·삭제·기간조회·엑셀)
-단가·금액 스타일은 show_price 가 켜졌을 때만 보인다(pricePanel).
+화면 배치 (사용자 사진 그대로)
+------------------------------
+- 상단 메뉴줄: 파일(F) | 기초자료(I) | 계량 현황(T)
+- 좌측 34% 상단: 「1차 계량」 표 (일자·시간1·차량 번호·중량·승원)
+- 좌측 34% 하단: 「계량 완료」 표 (시간2·순번·차량번호·1차중량·2차중량·실중량)
+- 우측 상단: 1차 중량 / 2차 중량 / 실 중량 3단 큰 숫자 판 (파란 라벨 + 크림색 상자)
+- 우측 중단: 2열 컴팩트 입력 폼 (분홍색 칸 4개, 단가·금액은 show_price=ON 일 때만)
+- 우측 하단: 고전 베벨 버튼 2줄
+    1차(F5) 2차(F6) 1회(F7) 취소(F4) 수동
+    배차선택 2차->1차 1차삭제 차량등록 전표(P)
+- 맨 아래 검정 LED 판: 노란 「중량」 + 빨간 7세그먼트 실시간 중량 + 시계/상태/트럭
 """
 
 STYLE = """
-QMainWindow, QWidget {
-    background: #eef1f6;
-    color: #16233a;
-    font-family: 'Malgun Gothic', '맑은 고딕', 'Noto Sans KR', 'Segoe UI', sans-serif;
+/* ================= 기본 바탕 — 고전 윈도우 회색 ================= */
+QMainWindow, QDialog, QWidget {
+    background: #d4d0c8;
+    color: #000000;
+    font-family: 'Gulim', '굴림', 'Malgun Gothic', '맑은 고딕', 'Noto Sans CJK KR', sans-serif;
+    font-size: 9pt;
+}
+QLabel { background: transparent; color: #000000; }
+QToolTip {
+    background: #ffffe1; color: #000000; border: 1px solid #000000; padding: 2px 4px;
+}
+
+/* ================= 메뉴줄 ================= */
+QMenuBar {
+    background: #d4d0c8;
+    color: #000000;
+    padding: 1px 2px;
+    border-bottom: 1px solid #a8a49c;
     font-size: 9.5pt;
 }
-/* ---------------- 상단 메뉴 줄 + 타이틀 배너 ---------------- */
-QFrame#headerBar { background: #12233f; border: none; }
-QFrame#menuBar { background: #1a2e52; border: none; }
-QTabBar#mainTabs { background: transparent; }
-QTabBar#mainTabs::tab {
-    background: transparent;
-    color: #b9cbe8;
-    padding: 5px 18px;
-    margin: 0;
+QMenuBar::item { background: transparent; padding: 2px 8px; }
+QMenuBar::item:selected { background: #0a246a; color: #ffffff; }
+QMenuBar::item:pressed { background: #0a246a; color: #ffffff; }
+QMenu {
+    background: #f4f2ee;
+    border: 2px outset #d4d0c8;
+    padding: 2px;
+}
+QMenu::item { padding: 4px 24px 4px 22px; background: transparent; color: #000000; }
+QMenu::item:selected { background: #0a246a; color: #ffffff; }
+QMenu::separator { height: 1px; background: #a8a49c; margin: 3px 6px; }
+
+/* ================= 좌측 표 머리글 (파란 띠 + 노란 글씨) ================= */
+QLabel#paneHeader {
+    background: #1b358f;
+    color: #f0e256;
+    font-size: 12.5pt;
+    font-weight: 900;
+    padding: 1px 0;
+    border: 1px solid #0b1c5c;
+    letter-spacing: 1px;
+}
+
+/* ================= 고전 계량 표 ================= */
+QTableWidget#classicTable {
+    background: #f4f5dc;
+    alternate-background-color: #f4f5dc;
+    gridline-color: #b4b4a4;
+    border: 2px groove #c8c4bc;
+    selection-background-color: #0a55a8;
+    selection-color: #ffffff;
+    font-size: 9.5pt;
+    outline: none;
+}
+QTableWidget#classicTable::item {
+    padding: 0 4px;
     border: none;
-    border-bottom: 2px solid transparent;
-    font-weight: 700;
-    font-size: 10pt;
 }
-QTabBar#mainTabs::tab:selected {
-    background: transparent;
+QTableWidget#classicTable::item:selected {
+    background: #0a55a8;
     color: #ffffff;
-    border-bottom: 2px solid #4ea1ff;
 }
-QTabBar#mainTabs::tab:hover:!selected { background: #22395f; color: #ffffff; }
-QFrame#titleBanner { background: #16294a; border: none; }
-QLabel#appTitle {
-    color: #ffffff;
-    font-size: 14pt;
+QTableWidget#classicTable QHeaderView {
+    background: #d4d0c8;
+}
+QTableWidget#classicTable QHeaderView::section {
+    background: #d8dcd0;
+    color: #000000;
+    font-size: 9.5pt;
     font-weight: 800;
-    background: transparent;
-    padding: 3px 4px 3px 2px;
-    letter-spacing: 0.5px;
+    padding: 2px 3px;
+    border: 1px solid;
+    border-color: #ffffff #808080 #808080 #ffffff;
 }
-QLabel#titleSub {
-    color: #8fa9cf;
+QTableWidget#classicTable QTableCornerButton::section {
+    background: #d4d0c8;
+    border: 1px solid;
+    border-color: #ffffff #808080 #808080 #ffffff;
+}
+QTableWidget#classicTable QHeaderView::section:vertical {
+    background: #d4d0c8;
+    color: #000000;
+    font-size: 8pt;
+    font-weight: 700;
+    padding: 0;
+    border: 1px solid;
+    border-color: #ffffff #808080 #808080 #ffffff;
+}
+
+/* ================= 우측 상단 3단 중량판 ================= */
+QFrame#weightPanel {
+    background: #d4d0c8;
+    border: 2px groove #bcb8b0;
+}
+QFrame#weightBar { background: transparent; border: none; }
+QLabel#weightBarLabel {
+    background: #1b358f;
+    color: #ffffff;
+    font-size: 11pt;
+    font-weight: 900;
+    padding: 0;
+    border: 1px solid #0b1c5c;
+    letter-spacing: 1px;
+}
+QFrame#weightReadout {
+    background: #f4f5dc;
+    border: 2px solid;
+    border-color: #808080 #ffffff #ffffff #808080;
+}
+QLineEdit#weightValue {
     background: transparent;
+    border: none;
+    color: #000000;
+    font-family: 'Arial Black', 'Malgun Gothic', 'Noto Sans CJK KR', sans-serif;
+    font-style: italic;
+    font-weight: 900;
+    font-size: 21pt;
+    padding: 0 4px 0 6px;
+    selection-background-color: #0a55a8;
+    selection-color: #ffffff;
+}
+QLineEdit#weightValue:read-only { background: transparent; }
+QLineEdit#weightValue[manual="true"] {
+    background: #fff8cc;
+    color: #1b358f;
+}
+QLabel#weightUnit {
+    background: transparent;
+    color: #000000;
+    font-family: 'Arial Black', 'Malgun Gothic', 'Noto Sans CJK KR', sans-serif;
+    font-style: italic;
+    font-weight: 900;
+    font-size: 13pt;
+    padding: 0 8px 0 2px;
+}
+
+/* ================= 우측 중단 입력 폼 ================= */
+QFrame#formPanel {
+    background: #d4d0c8;
+    border: 2px groove #bcb8b0;
+}
+QLabel#fieldLabel {
+    background: #9eb8e2;
+    color: #000000;
+    font-size: 9.5pt;
+    font-weight: 800;
+    padding: 1px 3px;
+    border: 1px solid;
+    border-color: #c8daf4 #5a7fb8 #5a7fb8 #c8daf4;
+}
+QLabel#fieldLabelSmall {
+    background: #9eb8e2;
+    color: #000000;
+    font-size: 8.5pt;
+    font-weight: 800;
+    padding: 1px 2px;
+    border: 1px solid;
+    border-color: #c8daf4 #5a7fb8 #5a7fb8 #c8daf4;
+}
+QLineEdit#pinkEdit {
+    background: #f6dde2;
+    color: #000000;
+    border: 2px solid;
+    border-color: #808080 #ffffff #ffffff #808080;
+    padding: 0 4px;
+    min-height: 18px;
+    font-size: 9.5pt;
+    font-weight: 700;
+    selection-background-color: #0a55a8;
+    selection-color: #ffffff;
+}
+QLineEdit#whiteEdit, QDateEdit#whiteEdit, QComboBox#whiteEdit, QLineEdit#plainEdit {
+    background: #ffffff;
+    color: #000000;
+    border: 2px solid;
+    border-color: #808080 #ffffff #ffffff #808080;
+    padding: 0 4px;
+    min-height: 18px;
+    font-size: 9.5pt;
+    selection-background-color: #0a55a8;
+    selection-color: #ffffff;
+}
+QLineEdit#whiteEdit[readOnly="true"] { background: #f0f0e8; }
+QDateEdit#whiteEdit::drop-down { width: 16px; border: none; }
+QLineEdit#plainEdit { min-height: 48px; }
+QPlainTextEdit#plainEdit {
+    background: #ffffff;
+    color: #000000;
+    border: 2px solid;
+    border-color: #808080 #ffffff #ffffff #808080;
+    padding: 2px 4px;
+    font-size: 9.5pt;
+    selection-background-color: #0a55a8;
+    selection-color: #ffffff;
+}
+QComboBox#whiteEdit QAbstractItemView {
+    background: #ffffff;
+    color: #000000;
+    selection-background-color: #0a246a;
+    selection-color: #ffffff;
+    border: 1px solid #808080;
+}
+QLineEdit#amountBox {
+    background: #f4f4f0;
+    color: #000000;
+    border: 2px solid;
+    border-color: #808080 #ffffff #ffffff #808080;
+    padding: 0 4px;
+    min-height: 18px;
+    font-weight: 800;
+}
+QLabel#amountBox {
+    background: #f4f4f0;
+    color: #000000;
+    border: 2px solid;
+    border-color: #808080 #ffffff #ffffff #808080;
+    padding: 0 4px;
+    min-height: 16px;
+    font-weight: 800;
+}
+
+/* ================= 고전 베벨 버튼 ================= */
+QPushButton#classicBtn {
+    background: #d4d0c8;
+    color: #000000;
+    border: 2px solid;
+    border-color: #ffffff #6b6b6b #6b6b6b #ffffff;
+    padding: 2px 4px;
     font-size: 9pt;
     font-weight: 700;
+    min-height: 20px;
 }
-/* ---------------- 통신/장비 바 ---------------- */
-QFrame#commBar {
-    background: #f7f9fc;
-    border: 1px solid #c6d0e0;
-    border-left: none;
-    border-right: none;
+QPushButton#classicBtn:hover { background: #e0dcd4; }
+QPushButton#classicBtn:pressed {
+    border-color: #6b6b6b #ffffff #ffffff #6b6b6b;
+    padding: 3px 3px 1px 5px;
 }
-#commBar QLabel { background: transparent; }
-/* ---------------- 공통 입력/버튼 ---------------- */
-QGroupBox {
-    background: #ffffff;
-    border: 1px solid #d5dce8;
-    border-radius: 6px;
-    margin-top: 12px;
-    padding: 10px 8px 8px 8px;
+QPushButton#classicBtn:disabled { color: #808080; }
+QPushButton#classicBtn:checked {
+    background: #b8c4dc;
+    border-color: #6b6b6b #ffffff #ffffff #6b6b6b;
+    color: #0a246a;
+    padding: 3px 3px 1px 5px;
+}
+QPushButton#measureBtn {
+    background: #d4d0c8;
+    color: #000000;
+    border: 2px solid;
+    border-color: #ffffff #6b6b6b #6b6b6b #ffffff;
+    padding: 4px 8px;
+    font-size: 10pt;
+    font-weight: 900;
+    min-height: 24px;
+}
+QPushButton#measureBtn:hover { background: #e0dcd4; }
+QPushButton#measureBtn:pressed {
+    border-color: #6b6b6b #ffffff #ffffff #6b6b6b;
+    padding: 5px 7px 3px 9px;
+}
+
+/* ================= 우측 하단 버튼 줄 ================= */
+QFrame#buttonPanel {
+    background: #d4d0c8;
+    border: 2px groove #bcb8b0;
+}
+
+/* ================= 맨 아래 검정 LED 판 ================= */
+QFrame#ledBar {
+    background: #050505;
+    border: none;
+}
+QLabel#ledTitle {
+    background: transparent;
+    color: #e2d848;
+    font-family: 'Gulim', '굴림', 'Malgun Gothic', 'Noto Sans CJK KR', sans-serif;
+    font-size: 24pt;
+    font-weight: 900;
+    padding: 0 4px 0 12px;
+    letter-spacing: 2px;
+}
+QFrame#ledRight {
+    background: #050505;
+    border: 1px solid #2a2a2a;
+}
+QFrame#ledTimeBox {
+    background: #050505;
+    border: 1px solid #2a2a2a;
+}
+QFrame#ledStatusBox {
+    background: #0b0b0b;
+    border: 1px solid #2a2a2a;
+}
+QLabel#ledMode {
+    background: transparent;
+    color: #c82020;
+    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
+    font-size: 7.5pt;
     font-weight: 700;
-    color: #1f3864;
+}
+QFrame#stabBar {
+    background: #3a1010;
+    border: 1px solid #5a1a1a;
+}
+
+/* ================= 대화상자 공통 (환경설정·보고서·차량등록 등) ================= */
+QGroupBox {
+    background: #d4d0c8;
+    border: 2px groove #bcb8b0;
+    margin-top: 10px;
+    padding: 8px 6px 6px 6px;
+    font-weight: 800;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 12px;
-    padding: 0 5px;
+    left: 10px;
+    padding: 0 4px;
+    color: #000000;
 }
 QLineEdit, QComboBox, QDateEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
     background: #ffffff;
-    border: 1px solid #c3ccd9;
-    border-radius: 3px;
-    padding: 2px 6px;
-    min-height: 19px;
-    selection-background-color: #1e4f9e;
+    color: #000000;
+    border: 2px solid;
+    border-color: #808080 #ffffff #ffffff #808080;
+    padding: 1px 4px;
+    min-height: 18px;
+    selection-background-color: #0a55a8;
+    selection-color: #ffffff;
 }
-QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QPlainTextEdit:focus {
-    border: 2px solid #2f5aa8;
-}
-QLineEdit[readOnly="true"] { background: #f4f7fc; color: #2c3a52; }
+QLineEdit:read-only { background: #f0f0e8; }
 QPushButton {
-    background: #ffffff;
-    border: 1px solid #b9c3d3;
-    border-radius: 4px;
-    padding: 4px 8px;
+    background: #d4d0c8;
+    color: #000000;
+    border: 2px solid;
+    border-color: #ffffff #6b6b6b #6b6b6b #ffffff;
+    padding: 3px 10px;
     font-weight: 700;
     min-height: 18px;
 }
-QPushButton:hover { background: #e9effa; border-color: #2f5aa8; }
-QPushButton:pressed { background: #d7e2f4; }
-QPushButton:disabled { color: #9aa3b0; background: #eef0f3; border-color: #d6dbe3; }
-QPushButton:checked {
-    background: #2f5aa8; color: white; border-color: #1f3864;
-}
-QPushButton#primaryBtn {
-    background: #1f6f43; color: white; border: 1px solid #185a36;
-    font-size: 11pt; font-weight: 800; padding: 8px 14px;
-}
-QPushButton#primaryBtn:hover { background: #23804e; }
-QPushButton#primaryBtn:disabled { background: #a8bcb0; border-color: #a8bcb0; color: #eef3ef; }
-
-/* ---------------- 좌측 상단 「1차계량 완료(체류)」 ---------------- */
-QFrame#waitingPanel {
-    background: #ffffff;
-    border: 1px solid #9fb0cc;
-    border-radius: 4px;
-}
-QFrame#waitingHeader {
-    background: #1f3864;
-    border: none;
-    border-top-left-radius: 3px;
-    border-top-right-radius: 3px;
-}
-QLabel#waitingHeaderTitle {
-    color: #ffffff;
-    background: transparent;
-    font-size: 11pt;
-    font-weight: 800;
-    letter-spacing: 1px;
-    padding: 2px 0;
-}
-QLabel#countBadge {
-    background: #ffd166;
-    color: #3a2a00;
-    border-radius: 9px;
-    padding: 1px 10px;
-    font-weight: 800;
-    font-size: 9pt;
-}
-QFrame#waitingHeader QPushButton#compactBtn {
-    background: #2c4a7e;
-    color: #ffffff;
-    border: 1px solid #4a6ea8;
-    border-radius: 3px;
-    padding: 2px 8px;
-    font-size: 8.6pt;
-    min-height: 14px;
-}
-QFrame#waitingHeader QPushButton#compactBtn:hover { background: #3a5f9c; }
-
-/* ---------------- 좌측 「차량정보」 패널 ---------------- */
-QFrame#vehiclePanel {
-    background: #ffffff;
-    border: 1px solid #9fb0cc;
-    border-radius: 4px;
-}
-QFrame#panelHeader {
-    background: #1f3864;
-    border: none;
-    border-top-left-radius: 3px;
-    border-top-right-radius: 3px;
-}
-QLabel#panelHeaderTitle {
-    color: #ffffff;
-    background: transparent;
-    font-size: 12pt;
-    font-weight: 800;
-    letter-spacing: 2px;
-    padding: 2px 0;
-}
-QLabel#modeBadge {
-    border-radius: 10px;
-    padding: 2px 12px;
-    font-weight: 800;
-    font-size: 9.5pt;
-    color: #ffffff;
-    background: #4b6a9a;
-}
-QLabel#modeBadge[mode="first"] { background: #1f9a55; }
-QLabel#modeBadge[mode="second"] { background: #2f6fd0; }
-QLabel#modeBadge[mode="manual"] { background: #d07a00; }
-QPushButton#manualBtn {
-    background: #eef4ff;
-    color: #1f3864;
-    border: 1px solid #9fb8de;
-    border-radius: 4px;
-    font-weight: 800;
-    font-size: 10pt;
-    padding: 5px 6px;
-    min-height: 20px;
-}
-QPushButton#manualBtn:hover { background: #dbe7fb; border-color: #2f5aa8; }
-QPushButton#manualBtn:checked {
-    background: #e07b00; color: #ffffff; border: 1px solid #a85c00;
-}
-QLabel#formLabel {
-    background: #dfe9f7;
-    border: 1px solid #b9c9e2;
-    border-radius: 3px;
-    color: #1b3a66;
-    font-weight: 800;
-    padding: 2px 4px;
-    font-size: 8.6pt;
-}
-QLabel#reqLabel {
-    background: #ffd3de;
-    border: 1px solid #e58aa4;
-    border-radius: 3px;
-    color: #8a1438;
-    font-weight: 800;
-    padding: 2px 4px;
-    font-size: 8.6pt;
-}
-QLineEdit#formEdit, QDateEdit#formEdit {
-    border: 1px solid #b9c6da;
-    border-radius: 3px;
-    padding: 2px 6px;
-    min-height: 19px;
-    background: #ffffff;
-}
-QLineEdit#reqEdit {
-    background: #ffe0e6;
-    border: 1px solid #e58aa4;
-    border-radius: 3px;
-    padding: 2px 6px;
-    min-height: 19px;
-    color: #3d1020;
-    font-weight: 700;
-}
-QLineEdit#reqEdit:focus { border: 2px solid #d6336c; background: #ffd0da; }
-QLineEdit#reqEdit[required="true"] { background: #ffe0e6; }
-QLineEdit#vehicleEdit {
-    background: #ffe0e6;
-    border: 1px solid #e58aa4;
-    border-radius: 3px;
-    padding: 1px 6px;
-    min-height: 26px;
-    font-size: 14pt;
-    font-weight: 800;
-    color: #5b1027;
-}
-QLineEdit#vehicleEdit:focus { border: 2px solid #d6336c; }
-QLineEdit#lossPctEdit {
-    border: 1px solid #b9c6da;
-    border-radius: 3px;
-    padding: 2px 4px;
-    min-height: 19px;
-    background: #ffffff;
-    color: #10233f;
-    font-size: 10.5pt;
-    font-weight: 800;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-}
-QLabel#lossWeightLabel {
-    background: #f1f5fb;
-    border: 1px solid #c0cbdc;
-    border-radius: 3px;
-    color: #1f3864;
-    font-weight: 800;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-    padding: 2px 6px;
-}
-/* ---------------- 단가·금액 (show_price=ON 일 때만 보임) ---------------- */
-QFrame#pricePanel {
-    background: #fff8e6;
-    border: 1px solid #e6cf94;
-    border-radius: 3px;
-}
-QFrame#pricePanel QLabel { background: transparent; font-weight: 800; color: #6b4a00; }
-QLineEdit#priceEdit {
-    border: 1px solid #d8bd7a;
-    border-radius: 3px;
-    padding: 2px 6px;
-    min-height: 19px;
-    background: #ffffff;
-    color: #10233f;
-    font-weight: 800;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-}
-QLabel#amountLabel {
-    background: #ffffff;
-    border: 1px solid #d8bd7a;
-    border-radius: 3px;
-    padding: 2px 8px;
-    color: #8a2b00;
-    font-weight: 800;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-}
-/* ---------------- 3단 계량 표시 박스 (가로 3칸) ---------------- */
-QFrame#measureBox {
-    background: #ffffff;
-    border: 1px solid #9fb0cc;
-    border-radius: 3px;
-}
-QLabel#measureTitle {
-    background: #e8eef8;
-    color: #1f3864;
-    font-weight: 800;
-    font-size: 8.6pt;
-    padding: 2px 6px;
-    border-bottom: 1px solid #c9d5e8;
-}
-QLineEdit#timeSmall {
-    background: transparent;
-    border: none;
-    color: #5a6b86;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-    font-size: 8.6pt;
-    font-weight: 700;
-    padding: 0 2px;
-    min-height: 14px;
-}
-QFrame#weightLight { background: #eef3fb; border: none; }
-QFrame#weightDark { background: #334155; border: none; }
-QFrame#weightNet { background: #e7e4ff; border: none; }
-QLineEdit#weightEdit {
-    background: transparent;
-    border: none;
-    color: #10233f;
-    font-size: 16pt;
-    font-weight: 800;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-    padding: 1px 6px;
-    min-height: 26px;
-}
-QFrame#weightDark QLineEdit#weightEdit { color: #ffffff; }
-QLabel#unitLabel {
-    color: #44506a;
-    font-weight: 800;
-    background: transparent;
-    padding-right: 6px;
-}
-QFrame#weightDark QLabel#unitLabel { color: #e2e8f0; }
-QLineEdit#weightEdit[manual="true"] {
-    background: #fff1cc;
-    color: #7a3f00;
-}
-QFrame#weightDark QLineEdit#weightEdit[manual="true"] {
-    background: #6b4a00;
-    color: #fff4e0;
-}
-QLabel#netBox {
-    background: transparent;
-    color: #1f2f7a;
-    border: none;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-    font-size: 16pt;
-    font-weight: 800;
-    padding: 1px 4px;
-}
-QLabel#selLabel {
-    background: #eef4ff;
-    border: 1px solid #c5d4ee;
-    border-radius: 4px;
-    padding: 2px 7px;
-    color: #1f3864;
-    font-weight: 700;
-    font-size: 8.4pt;
-}
-/* ---------------- 동작 버튼 ---------------- */
-QPushButton#firstBtn {
-    background: #1f7a45; color: #ffffff; border: 2px solid #17603a;
-    font-size: 10pt; font-weight: 800; padding: 5px 4px; min-height: 22px;
-}
-QPushButton#firstBtn:hover { background: #24894f; }
-QPushButton#firstBtn[active="true"] { border: 2px solid #ffb300; }
-QPushButton#secondBtn {
-    background: #1f3864; color: #ffffff; border: 2px solid #16294a;
-    font-size: 10pt; font-weight: 800; padding: 5px 4px; min-height: 22px;
-}
-QPushButton#secondBtn:hover { background: #2a4a82; }
-QPushButton#secondBtn[active="true"] { border: 2px solid #ffb300; }
-QPushButton#manualBtn[active="true"] { border: 2px solid #ffb300; }
-QPushButton#measureBtn {
-    background: #0f6b3a; color: #ffffff; border: 2px solid #0a4a28;
-    font-size: 12pt; font-weight: 800; padding: 5px 4px; min-height: 22px;
-}
-QPushButton#measureBtn:hover { background: #14854a; }
-QPushButton#printBtn {
-    background: #ffffff; color: #1f3864; border: 1px solid #1f3864;
-    font-weight: 800; padding: 4px 4px;
-}
-QPushButton#printBtn:hover { background: #e9effa; }
-QPushButton#pdfBtn { font-weight: 800; color: #1f3864; }
-QPushButton#clearBtn { font-weight: 800; color: #44506a; }
-/* ---------------- 우상단 현황 3단 박스 ---------------- */
-QFrame#statusColumn {
-    background: #ffffff;
-    border: 1px solid #9fb0cc;
-    border-radius: 4px;
-}
-QFrame#statBoxLight { background: #f3f6fb; border: 1px solid #cdd8e8; border-radius: 3px; }
-QFrame#statBoxPink { background: #fff1f6; border: 1px solid #f3c3d5; border-radius: 3px; }
-QFrame#statBoxAccent { background: #f0ecff; border: 1px solid #b9aef2; border-radius: 3px; }
-QLabel#statKey {
-    background: transparent;
-    color: #1f3864;
-    font-weight: 800;
-    font-size: 8.6pt;
-}
-QLabel#statValueLight {
-    background: #ffffff;
-    color: #10233f;
-    border: 1px solid #c3d0e4;
-    border-radius: 3px;
-    font-size: 12pt;
-    font-weight: 800;
-    padding: 1px 5px;
-}
-QLabel#statValuePink {
-    background: #ffffff;
-    color: #c21d63;
-    border: 1px solid #f0b5cb;
-    border-radius: 3px;
-    font-size: 12pt;
-    font-weight: 800;
-    padding: 1px 5px;
-}
-QLabel#statValueAccent {
-    background: #ffffff;
-    color: #3a2a9c;
-    border: 1px solid #b9aef2;
-    border-radius: 3px;
-    font-size: 11.5pt;
-    font-weight: 800;
-    padding: 1px 5px;
-}
-/* ---------------- 통신/상태 LED 램프 박스 ---------------- */
-QFrame#lampPanel {
-    background: #0f1b2d;
-    border: 1px solid #22375a;
-    border-radius: 4px;
-}
-QLabel#lampTag {
-    background: transparent;
-    color: #8fa9cf;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-    font-size: 9pt;
-    font-weight: 800;
-}
-QLabel#lampCount {
-    background: transparent;
-    color: #56708f;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-    font-size: 9pt;
-    font-weight: 800;
-}
-QLabel#lampCount[active="true"] { color: #35ff7a; }
-QLabel#lampState {
-    background: transparent;
-    color: #8fa4c0;
-    font-weight: 800;
-    font-size: 9pt;
-}
-QLabel#lampState[state="on"] { color: #35ff7a; }
-QLabel#lampCaption {
-    background: transparent;
-    color: #a9bbd4;
-    font-size: 8pt;
-    font-weight: 700;
-}
-/* ---------------- 초대형 LED 중량판 ---------------- */
-QFrame#weightBanner {
-    background: #0b1a33;
-    border: 1px solid #16345f;
-    border-radius: 4px;
-}
-QFrame#ledPanel {
-    background: #05090f;
-    border: 2px solid #1f3b2c;
-    border-radius: 4px;
-}
-QLabel#weightDisplay {
-    background: transparent;
-    color: #35ff7a;
-    border: none;
-    font-family: 'Consolas', 'DejaVu Sans Mono', 'Courier New', monospace;
-    font-size: 46pt;
-    font-weight: 800;
-    padding: 0 4px 0 10px;
-}
-QLabel#weightUnit {
-    background: transparent;
-    color: #b8ffd4;
-    border: none;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-    font-size: 19pt;
-    font-weight: 800;
-    padding: 0 10px 0 2px;
-}
-/* ---------------- 체류차량 / 계량완료내역 공통 ---------------- */
-QLabel#vSectionTitle {
-    background: #1f3864;
-    color: #ffffff;
-    font-weight: 800;
-    font-size: 10pt;
-    padding: 6px 3px;
-    border-radius: 2px;
-}
-QFrame#donePanel {
-    background: #ffffff;
-    border: 1px solid #9fb0cc;
-    border-radius: 4px;
-}
-QFrame#doneHeader {
-    background: #1f3864;
-    border: none;
-    border-top-left-radius: 3px;
-    border-top-right-radius: 3px;
-}
-QLabel#doneHeaderTitle {
-    color: #ffffff;
-    background: transparent;
-    font-size: 11pt;
-    font-weight: 800;
-    letter-spacing: 1px;
-    padding: 2px 0;
-}
-QFrame#doneHeader QLabel { background: transparent; color: #dbe6f7; font-weight: 700; font-size: 8.8pt; }
-QFrame#doneHeader QPushButton {
-    background: #2c4a7e; color: #ffffff; border: 1px solid #4a6ea8;
-    border-radius: 3px; padding: 2px 8px; font-size: 8.6pt; min-height: 14px;
-}
-QFrame#doneHeader QPushButton:hover { background: #3a5f9c; }
-QFrame#doneHeader QDateEdit {
-    background: #ffffff; color: #16233a; border: 1px solid #4a6ea8;
-    border-radius: 3px; padding: 1px 4px; min-height: 16px; font-size: 8.8pt;
-}
+QPushButton:hover { background: #e0dcd4; }
+QPushButton:pressed { border-color: #6b6b6b #ffffff #ffffff #6b6b6b; }
+QPushButton:disabled { color: #808080; }
+QCheckBox { background: transparent; spacing: 5px; }
 QTableWidget {
     background: #ffffff;
-    alternate-background-color: #f5f8fc;
-    gridline-color: #e1e6ee;
-    border: 1px solid #b9c6da;
-    border-radius: 2px;
-    selection-background-color: #1e4f9e;
+    gridline-color: #b4b4a4;
+    border: 2px groove #c8c4bc;
+    selection-background-color: #0a55a8;
     selection-color: #ffffff;
 }
-QTableWidget::item:selected {
-    background: #1e4f9e;
-    color: #ffffff;
-}
 QHeaderView::section {
-    background: #22385c;
-    color: #ffffff;
+    background: #d8dcd0;
+    color: #000000;
     font-weight: 700;
-    padding: 3px 4px;
-    border: none;
-    border-right: 1px solid #3a5684;
+    padding: 2px 4px;
+    border: 1px solid;
+    border-color: #ffffff #808080 #808080 #ffffff;
 }
-/* ---------------- 맨 아래 상태바 ---------------- */
-QStatusBar#mainStatus {
-    background: #16294a;
-    color: #e8eef9;
-    border-top: 1px solid #2c4a7a;
-    min-height: 26px;
+
+/* ================= 통신 설정 대화상자 안의 CommBar ================= */
+QFrame#commBar {
+    background: #d4d0c8;
+    border: 2px groove #bcb8b0;
 }
-QStatusBar#mainStatus::item { border: none; }
-QStatusBar#mainStatus QLabel { background: transparent; color: #e8eef9; }
-QWidget#statusWrap { background: transparent; }
-QLabel#statusKey { color: #b9cbe8; font-weight: 700; }
-QLabel#statusText { color: #e8eef9; font-weight: 700; }
-QLabel#statusBadge {
-    background: #7a3b3b;
-    color: #ffffff;
-    border-radius: 3px;
-    padding: 2px 10px;
-    font-weight: 800;
+#commBar QLabel { background: transparent; }
+QFrame#commBar QPushButton {
+    background: #d4d0c8;
+    border: 2px solid;
+    border-color: #ffffff #6b6b6b #6b6b6b #ffffff;
+    padding: 2px 8px;
+    font-weight: 700;
 }
-QLabel#statusBadge[state="on"] { background: #1e8449; }
-QLabel#statusBadge[state="off"] { background: #7a3b3b; }
-QComboBox#statusFormat {
+QFrame#commBar QPushButton:checked {
+    border-color: #6b6b6b #ffffff #ffffff #6b6b6b;
+    background: #b8c4dc;
+    color: #0a246a;
+}
+QFrame#commBar QComboBox {
     background: #ffffff;
-    color: #16233a;
-    border: 1px solid #4b6a9a;
-    border-radius: 3px;
-    padding: 1px 4px;
-    min-height: 16px;
-}
-QLabel#clockLabel {
-    color: #d7ffe9;
-    font-family: 'Consolas', 'DejaVu Sans Mono', 'Courier New', monospace;
-    font-size: 11pt;
-    font-weight: 700;
-    background: #0b1a33;
-    border: 1px solid #2c4a7a;
-    border-radius: 3px;
-    padding: 2px 10px;
+    border: 2px solid;
+    border-color: #808080 #ffffff #ffffff #808080;
+    padding: 0 4px;
+    min-height: 18px;
 }
 """
 
-# 큰 계량 숫자 표시판 (이전 이름 호환용)
-WEIGHT_DISPLAY_STYLE = """
-QLabel#weightDisplay {
-    background: transparent;
-    color: #35ff7a;
-    border: none;
-    font-family: 'Consolas', 'DejaVu Sans Mono', 'Courier New', monospace;
-    font-size: 46pt;
-    font-weight: 800;
-    padding: 0 4px 0 10px;
-}
-QLabel#weightUnit {
-    background: transparent;
-    color: #b8ffd4;
-    border: none;
-    font-family: 'Consolas', 'DejaVu Sans Mono', monospace;
-    font-size: 19pt;
-    font-weight: 800;
-    padding: 0 10px 0 2px;
-}
-"""
+# 큰 계량 숫자 표시판 (이전 이름 호환용 — 새 화면에는 쓰지 않음)
+WEIGHT_DISPLAY_STYLE = ""
 
 BADGE_STYLES = {
     "ST": "background:#1e8449; color:white;",
@@ -625,3 +416,9 @@ ENTRY_STYLES = {
     "IN": "background:#d84315; color:white;",
     "OUT": "background:#3a4a63; color:white;",
 }
+
+# LED 판 색
+LED_YELLOW = "#e2d848"
+LED_RED = "#ff1a1a"
+LED_RED_DIM = "#3a0a0a"
+LED_TIME_RED = "#c82020"
