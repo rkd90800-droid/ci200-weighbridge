@@ -1463,5 +1463,58 @@ def test_three_part_slip_pdf_is_one_landscape_page(tmp_path):
     assert 800 < w < 880 and 560 < h < 620         # A4 가로 (842 x 595 pt 부근)
 
 
+def test_settings_defaults_allow_unstable_and_vehicle_popup(db):
+    """불안정(US) 계량 허용 · 차량번호 클릭 목록 설정 기본값(둘 다 ON)과 저장."""
+    st = db.get_settings()
+    assert st["allow_unstable"] == "1"           # 불안정(US) 중량도 기본 허용
+    assert st["vehicle_popup_enabled"] == "1"   # 차량번호 클릭 목록 기본 표시
+    assert db.get_setting("allow_unstable") == "1"
+    assert db.get_setting("vehicle_popup_enabled") == "1"
+    db.set_settings({"allow_unstable": "0", "vehicle_popup_enabled": "0"})
+    assert db.get_setting("allow_unstable") == "0"
+    assert db.get_setting("vehicle_popup_enabled") == "0"
+    db.set_setting("allow_unstable", "1")
+    assert db.get_setting("allow_unstable") == "1"
+    assert db.get_setting("vehicle_popup_enabled") == "0"
+
+
+def test_saved_vehicle_numbers_registered_first_then_past_dedup(db):
+    """차량번호 드롭다운 목록 — 차량등록 먼저, 그다음 과거 계량(중복·공백 정리)."""
+    t0 = datetime(2027, 1, 1, 9, 0, 0)
+    plans = (("82가1111", 0), (" 55나2222 ", 1), ("82가1111", 2), ("77다3333", 3))
+    for idx, (plate, hours) in enumerate(plans):
+        rid = db.save_first_weighing(
+            plate, 10000 + idx, when=t0 + timedelta(hours=hours),
+        )
+        db.complete_second_weighing(
+            rid, 1000, when=t0 + timedelta(hours=hours, minutes=5),
+        )
+    # 빈 차량번호 기록은 목록에 넣지 않는다
+    empty = db.save_first_weighing("   ", 5000, when=t0 + timedelta(hours=5))
+    db.complete_second_weighing(empty, 500, when=t0 + timedelta(hours=5, minutes=5))
+
+    db.save_vehicle("99하9999", company_affil="새운수")
+    db.save_vehicle("11가1111", company_affil="전주운수")
+    db.save_vehicle("55나2222", company_affil="한국철강")   # 과거 기록과 겹치면 한 번만
+
+    # 차량등록(차량번호 오름차순) 먼저 → 과거 계량(많이 나온 번호 → 최근 순)
+    assert db.saved_vehicle_numbers() == [
+        "11가1111", "55나2222", "99하9999", "82가1111", "77다3333",
+    ]
+    # 목록에 빈 값·중복은 없다
+    vals = db.saved_vehicle_numbers()
+    assert len(vals) == len(set(vals)) and "" not in vals
+
+    # 차량번호별 가장 최근 계량 기록 (자동 채움 fallback)
+    latest = db.latest_weighing_by_vehicle("82가1111")
+    assert latest is not None and latest["first_weight"] == 10002.0   # 11시 기록
+    assert db.latest_weighing_by_vehicle(" 55나2222 ")["first_weight"] == 10001.0
+    assert db.get_vehicle_or_latest("55나2222")["company_affil"] == "한국철강"
+    assert db.get_vehicle_or_latest("82가1111")["first_weight"] == 10002.0
+    assert db.latest_weighing_by_vehicle("없는번호") is None
+    assert db.latest_weighing_by_vehicle("") is None
+    assert db.get_vehicle_or_latest("없는번호") is None
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

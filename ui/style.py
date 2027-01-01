@@ -217,6 +217,16 @@ QComboBox#whiteEdit QAbstractItemView {
     selection-color: #ffffff;
     border: 1px solid #808080;
 }
+/* 차량 번호 클릭 드롭다운 — V8.0 분홍색 칸(#f6dde2)과 같은 색 */
+QListView#vehiclePopup {
+    background: #f6dde2;
+    color: #000000;
+    border: 1px solid #808080;
+    font-size: 9.5pt;
+    font-weight: 700;
+    selection-background-color: #0a55a8;
+    selection-color: #ffffff;
+}
 QLineEdit#amountBox {
     background: #f4f4f0;
     color: #000000;

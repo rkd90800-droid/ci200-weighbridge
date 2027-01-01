@@ -294,6 +294,11 @@ def test_mainwindow_layout_v8(gui):
     assert all(not w.isVisible() for w in win.price_widgets)
     assert win.unit_price_edit.isVisible() is False
     assert win.amount_label.isVisible() is False
+    # 파란 라벨(단 가 / 금 액)도 함께 숨겨 빈 라벨 칸이 남지 않는다
+    price_labels = [lb for lb in win.findChildren(QLabel) if lb.text() in ("단 가", "금 액")]
+    assert len(price_labels) == 2
+    assert win.unit_price_label in price_labels and win.amount_title_label in price_labels
+    assert all(not lb.isVisible() for lb in price_labels)
     assert win.done_table.columnCount() == 6
     assert win.report_table.columnCount() == 6
     for h in WAITING_HEADERS + DONE_HEADERS:
@@ -307,6 +312,15 @@ def test_mainwindow_layout_v8(gui):
     assert win.auto_print is True
     assert win.set_company.text() == "전자저울 전북총판"
     assert "검색 결과가 없습니다" in win.summary_label.text()
+
+    # ---- 새 설정 기본값: 불안정(US) 계량 허용 · 차량번호 클릭 목록 (둘 다 기본 ON) ----
+    assert db.get_setting("allow_unstable") == "1"
+    assert db.get_setting("vehicle_popup_enabled") == "1"
+    assert win.allow_unstable is True and win.vehicle_popup_enabled is True
+    assert win.set_allow_unstable.isChecked() is True
+    assert win.set_vehicle_popup.isChecked() is True
+    assert "불안정(US) 상태에서도 계량 허용" == win.set_allow_unstable.text()
+    assert "차량번호 클릭 시 저장 목록 자동 표시" == win.set_vehicle_popup.text()
 
     # 통신 조작부는 대화상자 안에만 있다 (메인 화면 사진에는 없음)
     assert win.comm.sim_btn.isVisible() is False
@@ -414,15 +428,24 @@ def test_modes_validation_and_simulator(gui):
     assert spy.last("warning")[1] == "과부하 (OL)"
     assert db.count_waiting() == 0
 
-    # 불안정(US) → 상태 "불안정", 계량 거부
+    # 불안정(US) → 상태 "불안정" · 기본 설정(allow_unstable=1)에서는 US 중량도 저장된다
     win.comm.sim_unstable_btn.setChecked(True)
     assert win.comm.sim_overload_btn.isChecked() is False
     assert pump(app, lambda: win._last_frame.status == "US", timeout=3.0)
     pump(app, timeout=0.1)
     assert win.led_bar.state_label.text() == "불안정"
+    assert win.allow_unstable is True
+    n_warn_before = len([c for c in spy.calls if c[0] == "warning"])
     win._on_measure()
-    assert spy.last("warning")[1] == "중량 불안정 (US)"
-    assert db.count_waiting() == 0
+    assert db.count_waiting() == 1
+    assert "불안정 중량으로 저장됨" in win.status_message
+    assert len([c for c in spy.calls if c[0] == "warning"]) == n_warn_before
+    # 다음 단계 확인을 위해 저장한 대기 기록을 지우고 1차 대기로 되돌린다
+    for r in db.get_waiting():
+        db.delete_record(int(r["id"]))
+    win._on_cancel()
+    pump(app, timeout=0.05)
+    assert db.count_waiting() == 0 and win.mode == "first"
 
     # 영점 → ST 0
     win._on_sim_zero()
@@ -1012,6 +1035,8 @@ def test_show_price_toggle_hides_and_shows_price_ui(gui, tmp_path):
     assert win.show_price is True
     assert win.unit_price_label.isVisible() and win.unit_price_edit.isVisible()
     assert win.amount_title_label.isVisible() and win.amount_label.isVisible()
+    price_labels = [lb for lb in win.findChildren(QLabel) if lb.text() in ("단 가", "금 액")]
+    assert len(price_labels) == 2 and all(lb.isVisible() for lb in price_labels)
 
     # 표 열: 단가·금액 2열 추가 (8칸)
     assert win.done_table.columnCount() == 8
@@ -1232,6 +1257,273 @@ def test_report_dialog_print_formats_and_settings(gui, tmp_path, monkeypatch):
     monkeypatch.setattr(_VehicleDialog, "exec", lambda self: opened.append(self) or 0)
     win.act_vehicle.trigger()
     assert len(opened) == 1
+
+
+# =========================================================================== #
+# 8. 불안정(US) 계량 허용 설정(allow_unstable) — 기본 ON / 끄면 ST만
+# =========================================================================== #
+def _us_at(app, win, kg, timeout=4.0):
+    win._sim.set_target(kg, duration=0.1)
+    win._sim.set_status("US")
+    ok = pump(
+        app,
+        lambda: win._last_frame is not None
+        and win._last_frame.status == "US"
+        and float(win._last_frame.weight) == float(kg),
+        timeout=timeout,
+    )
+    assert ok, f"{kg} kg 불안정(US) 실패: {win._last_frame.summary() if win._last_frame else None}"
+    pump(app, timeout=0.05)
+
+
+def test_allow_unstable_setting_controls_us_weighing(gui, monkeypatch):
+    app, win, db, spy = gui
+    monkeypatch.setattr(exporter, "print_html_silent", lambda html, fmt="A4_3", parent=None: True)
+
+    # 기본값: 허용 ON (DB · 창 플래그 · 환경설정 체크박스 모두)
+    assert db.get_setting("allow_unstable") == "1"
+    assert win.allow_unstable is True
+    assert win.set_allow_unstable.isChecked() is True
+
+    # 시뮬레이터 시작 → 15,000 kg 불안정(US)
+    win.comm.sim_btn.setChecked(True)
+    assert pump(app, lambda: win._last_frame is not None)
+    _us_at(app, win, 15000)
+
+    # ---- 1차: US 상태인데도 저장되고 '불안정 중량으로 저장됨' 안내 ----------
+    QTest.keyClick(win, Qt.Key.Key_F5)
+    pump(app, timeout=0.05)
+    _fill_pink(win, "82가1234", "한국철강", "고철", "한국철강")
+    win._on_measure()
+    pump(app, timeout=0.1)
+    assert db.count_waiting() == 1
+    assert db.get_waiting()[0]["first_weight"] == 15000.0
+    assert "불안정 중량으로 저장됨" in win.status_message
+    assert all(c[1] != "중량 불안정 (US)" for c in spy.calls)
+    assert win.mode == "second"
+
+    # ---- 2차: US 상태에서 출차 중량을 그대로 완료 ---------------------------
+    _us_at(app, win, 5000)
+    win._on_measure()
+    pump(app, timeout=0.1)
+    done = db.search_done(vehicle_no="82가1234")
+    assert len(done) == 1 and done[0]["net_weight"] == 10000.0
+    assert "불안정 중량으로 저장됨" in win.status_message
+
+    # ---- 1회(F7): US 상태에서 한 번 잰 중량으로 완료 -------------------------
+    QTest.keyClick(win, Qt.Key.Key_F7)
+    pump(app, timeout=0.05)
+    _us_at(app, win, 8000)
+    _fill_pink(win, "77다3333", "익산산업", "모래", "익산산업")
+    win._on_measure()
+    pump(app, timeout=0.1)
+    single = db.search_done(vehicle_no="77다3333")
+    assert len(single) == 1 and single[0]["single_shot"] == 1
+    assert single[0]["net_weight"] == 8000.0
+    assert "불안정 중량으로 저장됨" in win.status_message
+
+    # ---- 환경설정에서 허용 OFF → US 상태는 막힌다 ---------------------------
+    win.open_settings_dialog()
+    pump(app, timeout=0.05)
+    assert win.set_allow_unstable.isChecked() is True
+    win.set_allow_unstable.setChecked(False)
+    win._on_save_settings()
+    pump(app, timeout=0.05)
+    assert db.get_setting("allow_unstable") == "0"
+    assert win.allow_unstable is False
+    win.settings_dialog.close()
+
+    # 1회(F7) US → 경고 + 저장 안 됨
+    QTest.keyClick(win, Qt.Key.Key_F7)
+    pump(app, timeout=0.05)
+    _us_at(app, win, 8000)
+    _fill_pink(win, "88사8888", "군산골재", "모래", "군산골재")
+    n_calls = len(spy.calls)
+    win._on_measure()
+    pump(app, timeout=0.05)
+    assert len(spy.calls) == n_calls + 1 and spy.last("warning")[1] == "중량 불안정 (US)"
+    assert db.search_done(vehicle_no="88사8888") == []
+
+    # 1차(F5) US → 경고 + 저장 안 됨
+    QTest.keyClick(win, Qt.Key.Key_F5)
+    pump(app, timeout=0.05)
+    _fill_pink(win, "66다6666", "군산골재", "모래", "군산골재")
+    win._on_measure()
+    pump(app, timeout=0.05)
+    assert spy.last("warning")[1] == "중량 불안정 (US)"
+    assert db.count_waiting() == 0
+
+    # ---- 수동 입력은 허용 OFF · US 상태에서도 항상 된다 ---------------------
+    win.manual_btn.setChecked(True)
+    pump(app, timeout=0.05)
+    QTest.keyClick(win, Qt.Key.Key_F7)
+    pump(app, timeout=0.05)
+    _fill_pink(win, "55나2222", "한국철강", "비철", "한국철강")
+    win.first_weight_edit.setText("5,500")
+    win.second_weight_edit.setText("")
+    win.measure_btn.click()
+    pump(app, timeout=0.1)
+    manual = db.search_done(vehicle_no="55나2222")
+    assert len(manual) == 1 and manual[0]["net_weight"] == 5500.0
+    win.manual_btn.setChecked(False)
+    pump(app, timeout=0.05)
+
+    # ---- 다시 허용 ON 이어도 과부하(OL)는 막힌다 -----------------------------
+    win.open_settings_dialog()
+    pump(app, timeout=0.05)
+    win.set_allow_unstable.setChecked(True)
+    win._on_save_settings()
+    pump(app, timeout=0.05)
+    assert db.get_setting("allow_unstable") == "1"
+    win.settings_dialog.close()
+
+    win._sim.set_status("OL")
+    assert pump(app, lambda: win._last_frame.status == "OL", timeout=3.0)
+    pump(app, timeout=0.05)
+    QTest.keyClick(win, Qt.Key.Key_F7)
+    pump(app, timeout=0.05)
+    _fill_pink(win, "99하9999", "군산골재", "모래", "군산골재")
+    win._on_measure()
+    pump(app, timeout=0.05)
+    assert spy.last("warning")[1] == "과부하 (OL)"
+    assert db.search_done(vehicle_no="99하9999") == []
+
+
+# =========================================================================== #
+# 9. 차량 번호 클릭 드롭다운 — 저장 차량번호 목록 · 자동 채움 · 설정 토글
+# =========================================================================== #
+def test_vehicle_popup_click_lists_saved_and_autofills(gui):
+    app, win, db, spy = gui
+    db.save_vehicle(
+        "82가1234", company_affil="한국철강", customer="한국철강", item="고철",
+        driver="김기사", manager="김담당", tare_weight=15000, passengers=2, direction="출고",
+    )
+    db.save_vehicle(
+        "99하9999", company_affil="새운수", customer="새거래처", item="비철",
+        driver="새기사", manager="이담당", tare_weight=9000, passengers=1, direction="입고",
+    )
+    db.save_vehicle("12가3456", company_affil="전주운수")   # 나머지 칸은 비어 있음
+    now = datetime.now().replace(microsecond=0)
+    r1 = db.save_first_weighing(
+        "77다3333", 12000, company_affil="익산운수", customer="익산산업", item="모래",
+        driver="이기사", manager="박담당", passengers=1, direction="입고",
+        when=now - timedelta(hours=2),
+    )
+    db.complete_second_weighing(r1, 2000, when=now - timedelta(hours=1, minutes=50))
+    win._refresh_completers()
+
+    expected = ["12가3456", "82가1234", "99하9999", "77다3333"]
+    assert db.saved_vehicle_numbers() == expected
+    model = win.vehicle_completer.model()
+    assert [model.index(i, 0).data() for i in range(model.rowCount())] == expected
+
+    # 분홍색 차량 번호 칸 + 분홍 팝업 스타일
+    from ui.style import STYLE
+    assert win.vehicle_edit.objectName() == "pinkEdit"
+    popup = win.vehicle_completer.popup()
+    assert popup.objectName() == "vehiclePopup"
+    assert "#f6dde2" in popup.styleSheet()
+    assert "#f6dde2" in STYLE
+
+    # 빈 칸을 클릭하면 저장 차량번호 전체 목록이 바로 펼쳐진다
+    assert popup.isVisible() is False
+    QTest.mouseClick(win.vehicle_edit, Qt.MouseButton.LeftButton)
+    assert pump(app, lambda: popup.isVisible(), timeout=1.0), "차량 번호 클릭 시 드롭다운이 열리지 않음"
+    rows = [popup.model().index(i, 0).data() for i in range(popup.model().rowCount())]
+    assert rows == expected
+    assert win.vehicle_edit.text() == ""
+
+    # 포커스만 받아도(다른 칸에서 이동) 목록이 열린다
+    win._hide_vehicle_popup()
+    pump(app, timeout=0.05)
+    assert popup.isVisible() is False
+    win.item_edit.setFocus()
+    pump(app, timeout=0.05)
+    win.vehicle_edit.setFocus()
+    assert pump(app, lambda: popup.isVisible(), timeout=1.0)
+
+    # 글자를 치면 목록이 실시간으로 걸러진다
+    win.item_edit.setFocus()
+    pump(app, timeout=0.05)
+    win._hide_vehicle_popup()
+    win.vehicle_edit.clear()
+    win.vehicle_edit.setFocus()
+    assert pump(app, lambda: popup.isVisible(), timeout=1.0)
+    QTest.keyClicks(win.vehicle_edit, "82")
+    pump(app, timeout=0.1)
+    assert win.vehicle_edit.text() == "82"
+    assert win.vehicle_completer.completionCount() == 1
+    assert popup.model().rowCount() == 1
+    assert popup.model().index(0, 0).data() == "82가1234"
+
+    # 목록에서 고르면(팝업 항목 클릭) 저장 정보가 자동으로 채워진다
+    idx = popup.model().index(0, 0)
+    rect = popup.visualRect(idx)
+    QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+    pump(app, timeout=0.1)
+    assert win.vehicle_edit.text() == "82가1234"
+    assert win.company_edit.text() == "한국철강"
+    assert win.customer_edit.text() == "한국철강"
+    assert win.item_edit.text() == "고철"
+    assert win.driver_edit.text() == "김기사"
+    assert win.manager_combo.currentText() == "김담당"
+    assert win.passengers_edit.text() == "2"
+    assert win.direction_combo.currentText() == "출고"
+
+    # 차량등록에 없는 번호는 같은 번호의 가장 최근 계량 기록에서 채운다
+    win.note_edit.setPlainText("기존 메모")
+    win.vehicle_completer.activated[str].emit("77다3333")
+    pump(app, timeout=0.05)
+    assert win.vehicle_edit.text() == "77다3333"
+    assert win.company_edit.text() == "익산운수"
+    assert win.customer_edit.text() == "익산산업"
+    assert win.item_edit.text() == "모래"
+    assert win.driver_edit.text() == "이기사"
+    assert win.manager_combo.currentText() == "박담당"
+    assert win.passengers_edit.text() == "1"
+    assert win.direction_combo.currentText() == "입고"
+    assert win.note_edit.toPlainText() == "기존 메모"     # 저장값 없는 칸은 그대로
+
+    # 저장값이 빈 칸은 지우지 않는다
+    win.customer_edit.setText("직접거래처")
+    win.vehicle_completer.activated[str].emit("12가3456")
+    pump(app, timeout=0.05)
+    assert win.company_edit.text() == "전주운수"
+    assert win.customer_edit.text() == "직접거래처"
+
+    # 수동 입력이 켜져 있으면 공차중량도 1차 중량 칸에 들어간다
+    win.manual_btn.setChecked(True)
+    pump(app, timeout=0.05)
+    win.vehicle_completer.activated[str].emit("99하9999")
+    pump(app, timeout=0.05)
+    assert win.first_weight_edit.text() == "9,000"
+    win.manual_btn.setChecked(False)
+    pump(app, timeout=0.05)
+
+    # 환경설정에서 자동 표시를 끄면 클릭해도 열리지 않는다
+    win.open_settings_dialog()
+    pump(app, timeout=0.05)
+    assert win.set_vehicle_popup.isChecked() is True
+    win.set_vehicle_popup.setChecked(False)
+    win._on_save_settings()
+    pump(app, timeout=0.05)
+    assert db.get_setting("vehicle_popup_enabled") == "0"
+    assert win.vehicle_popup_enabled is False
+    win.settings_dialog.close()
+    win._hide_vehicle_popup()
+    win.item_edit.setFocus()
+    pump(app, timeout=0.05)
+    QTest.mouseClick(win.vehicle_edit, Qt.MouseButton.LeftButton)
+    pump(app, timeout=0.2)
+    assert popup.isVisible() is False
+
+    # 새로 저장한 차량번호도 다음 _refresh_completers 때 목록에 들어간다
+    db.save_vehicle("66가6666", company_affil="완주산업")
+    win._refresh_completers()
+    model = win.vehicle_completer.model()
+    assert [model.index(i, 0).data() for i in range(model.rowCount())] == [
+        "12가3456", "66가6666", "82가1234", "99하9999", "77다3333",
+    ]
 
 
 if __name__ == "__main__":

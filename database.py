@@ -32,6 +32,19 @@ today_item_summary(day)              : 그날(기본 오늘) DONE 기록을 품�
                                         [{item, count, net_weight(kg)}] — 실중량 내림차순
 item_summary_totals(rows)            : 품목별 목록의 총 건수·총 실중량(kg)
 
+불안정(US) 중량 허용 (allow_unstable 설정)
+----------------------------------------
+allow_unstable 가 '1'(기본)이면 저울 상태가 ST(안정)이 아니어도 US(불안정)이면
+계량(F8)으로 저장할 수 있다. OL(과부하)이나 연결이 끊긴 상태는 여전히 막히며,
+수동 입력은 설정과 관계없이 항상 된다.
+
+차량번호 클릭 목록 (vehicle_popup_enabled 설정)
+----------------------------------------------
+saved_vehicle_numbers() : 차량등록(vehicles) 차량번호를 먼저, 이어서 과거 weighings 의
+                          차량번호를 중복 없이 돌려준다 (차량 번호 칸 드롭다운용).
+latest_weighing_by_vehicle(plate) : 같은 차량번호의 가장 최근 계량 기록 — 차량등록에
+                          없는 차량번호를 골랐을 때 폼 자동 채우기용.
+
 단가·금액 (show_price 설정)
 ----------------------------
 DB 의 unit_price / price_unit / amount 컬럼은 예전 버전 DB 와 호환되도록
@@ -74,6 +87,8 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "print_format": "A4_3",   # A4_3(가로 3연식, 기본) | A4 | 80mm
     "show_price": "0",        # '1' 이면 단가·금액 표시 (기본 숨김)
     "auto_print": "1",        # '1' 이면 계량 완료 시 계량증명서 자동 출력
+    "allow_unstable": "1",    # '1' 이면 불안정(US) 중량도 계량 허용 (기본 허용)
+    "vehicle_popup_enabled": "1",  # '1' 이면 차량 번호 칸을 누를 때 저장 차량번호 목록 표시
     "fax": "",
     "weigh_prefix": "W",      # 계량번호 접두어 -> W-20270101-001
     "ticket_note": "계량 후 이상이 있으면 즉시 연락 바랍니다.",
@@ -815,6 +830,50 @@ class Database:
     def autocomplete_vehicle(self, limit: int = 100) -> List[str]:
         return self._distinct_values("vehicle_no", limit)
 
+    def saved_vehicle_numbers(self) -> List[str]:
+        """차량 번호 칸 클릭 드롭다운 목록.
+
+        - 차량등록(vehicles)에 저장된 차량번호를 먼저(차량번호 순).
+        - 이어서 과거 weighings 에 나온 차량번호를 (등장 빈도 높은 순, 최근 순)
+          공백을 정리해 중복 없이 붙인다. 빈 값과 이미 들어간 번호는 뺀다.
+        """
+        out: List[str] = []
+        seen = set()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT plate FROM vehicles ORDER BY plate ASC"
+            ).fetchall()
+            past = self._conn.execute(
+                "SELECT TRIM(vehicle_no) AS v, COUNT(*) AS c, "
+                "       MAX(COALESCE(second_time, first_time, created_at)) AS t "
+                "  FROM weighings WHERE TRIM(vehicle_no) <> '' "
+                " GROUP BY TRIM(vehicle_no) ORDER BY c DESC, t DESC, v ASC"
+            ).fetchall()
+        for r in rows:
+            plate = str(r["plate"] or "").strip()
+            if plate and plate not in seen:
+                seen.add(plate)
+                out.append(plate)
+        for r in past:
+            plate = str(r["v"] or "").strip()
+            if plate and plate not in seen:
+                seen.add(plate)
+                out.append(plate)
+        return out
+
+    def latest_weighing_by_vehicle(self, plate: str) -> Optional[Dict[str, Any]]:
+        """차량번호가 정확히 같은 가장 최근 계량 기록 (없으면 None)."""
+        plate_s = (plate or "").strip()
+        if not plate_s:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM weighings WHERE TRIM(vehicle_no)=? "
+                "ORDER BY COALESCE(second_time, first_time, created_at) DESC, id DESC LIMIT 1",
+                (plate_s,),
+            ).fetchone()
+        return self._row_to_dict(row) if row else None
+
     def autocomplete_customer(self, limit: int = 100) -> List[str]:
         return self._distinct_values("customer", limit)
 
@@ -939,6 +998,10 @@ class Database:
                 "SELECT * FROM vehicles WHERE plate=?", ((plate or "").strip(),)
             ).fetchone()
         return self._row_to_dict(row) if row else None
+
+    def get_vehicle_or_latest(self, plate: str) -> Optional[Dict[str, Any]]:
+        """차량등록(vehicles) 정보, 없으면 같은 차량번호의 가장 최근 계량 기록."""
+        return self.get_vehicle(plate) or self.latest_weighing_by_vehicle(plate)
 
     def save_vehicle(
         self,

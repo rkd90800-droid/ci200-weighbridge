@@ -37,7 +37,7 @@ import queue
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import QDate, Qt, QTimer, QStringListModel
+from PySide6.QtCore import QDate, QEvent, QObject, Qt, QTimer, QStringListModel
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDateEdit, QDialog,
@@ -623,6 +623,29 @@ class _DispatchDialog(QDialog):
 # =========================================================================== #
 # 메인 창
 # =========================================================================== #
+class _VehiclePopupFilter(QObject):
+    """차량 번호 칸을 클릭하거나 포커스를 받으면 저장 차량번호 드롭다운을 바로 연다."""
+
+    def __init__(self, window: "MainWindow"):
+        super().__init__(window)
+        self._window = window
+
+    def eventFilter(self, obj, event):  # noqa: N802 (Qt 이름)
+        if obj is not self._window.vehicle_edit:
+            return False
+        et = event.type()
+        if et == QEvent.Type.FocusIn:
+            # 팝업이 닫히며 포커스가 돌아올 때(PopupFocusReason)는 다시 열지 않는다
+            if event.reason() == Qt.FocusReason.PopupFocusReason:
+                return False
+        elif et != QEvent.Type.MouseButtonPress:
+            return False
+        if getattr(self._window, "vehicle_popup_enabled", True):
+            # 클릭/포커스 처리가 끝난 뒤에 팝업을 연다 (이벤트 루프 한 바퀴 후)
+            QTimer.singleShot(0, self._window._show_vehicle_popup)
+        return False
+
+
 class MainWindow(QMainWindow):
     def __init__(self, db: Database, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -641,6 +664,9 @@ class MainWindow(QMainWindow):
         self.mode = MODE_FIRST
         self.show_price = self._bool_setting("show_price", False)
         self.auto_print = self._bool_setting("auto_print", True)
+        self.allow_unstable = self._bool_setting("allow_unstable", True)
+        self.vehicle_popup_enabled = self._bool_setting("vehicle_popup_enabled", True)
+        self._last_source_unstable = False
         self._shortcuts: List[QShortcut] = []
 
         # 사진과 같은 창 제목
@@ -651,6 +677,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._build_dialogs()
+        self._setup_vehicle_popup()
         self._install_shortcuts()
         self._wire_signals()
         self._load_settings_into_form()
@@ -692,6 +719,8 @@ class MainWindow(QMainWindow):
     def _apply_settings_flags(self) -> None:
         self.show_price = self._bool_setting("show_price", False)
         self.auto_print = self._bool_setting("auto_print", True)
+        self.allow_unstable = self._bool_setting("allow_unstable", True)
+        self.vehicle_popup_enabled = self._bool_setting("vehicle_popup_enabled", True)
 
     def _notify(self, message: str, ms: int = 5000) -> None:
         """하단 상태바 대신 최근 메시지를 보관한다 (사진에 상태바가 없음)."""
@@ -991,7 +1020,13 @@ class MainWindow(QMainWindow):
         for r, (l1, w1, l2, w2) in enumerate(rows):
             lab1 = self._form_label(l1)
             lab1.setFixedWidth(64)
-            lab2 = self._form_label(l2)
+            # 단가·금액 파란 라벨은 price_widgets 와 같은 위젯을 써서 show_price OFF 때 함께 숨긴다
+            if l2 == "단 가":
+                lab2 = self.unit_price_label
+            elif l2 == "금 액":
+                lab2 = self.amount_title_label
+            else:
+                lab2 = self._form_label(l2)
             lab2.setFixedWidth(56)
             g.addWidget(lab1, r, 0)
             g.addWidget(w1, r, 1)
@@ -1236,6 +1271,18 @@ class MainWindow(QMainWindow):
         self.set_auto_print.setToolTip(
             "켜면 2차 계량/1회 계량 완료 직후 기본 프린터로 계량증명서를 바로 인쇄합니다."
         )
+        self.set_allow_unstable = QCheckBox("불안정(US) 상태에서도 계량 허용")
+        self.set_allow_unstable.setToolTip(
+            "켜면 중량이 아직 안정(ST)되지 않고 불안정(US) 표시일 때도 [계량(F8)]으로 저장합니다.\n"
+            "과부하(OL) 또는 저울 연결이 끊긴 상태는 여전히 막힙니다 (수동 입력은 설정과 관계없이 항상 가능).\n"
+            "기본은 켜짐입니다."
+        )
+        self.set_vehicle_popup = QCheckBox("차량번호 클릭 시 저장 목록 자동 표시")
+        self.set_vehicle_popup.setToolTip(
+            "켜면 차량 번호 칸을 누르거나 커서를 두면 차량등록·과거 계량의 저장 차량번호 목록이 바로 펼쳐집니다.\n"
+            "글자를 치면 목록이 바로 걸러지고, 고르면 소속회사·품명·거래처·운전자·탑승인원 등이 자동으로 채워집니다.\n"
+            "기본은 켜짐입니다."
+        )
 
         form_right.addRow("기본 계량 단위", self.set_unit)
         form_right.addRow("단가 단위", self.set_price_unit)
@@ -1245,6 +1292,8 @@ class MainWindow(QMainWindow):
         form_right.addRow("계량번호 접두어", self.set_prefix)
         form_right.addRow("", self.set_show_price)
         form_right.addRow("", self.set_auto_print)
+        form_right.addRow("", self.set_allow_unstable)
+        form_right.addRow("", self.set_vehicle_popup)
         cols.addWidget(box_right, 1)
         lay.addLayout(cols)
 
@@ -1504,8 +1553,7 @@ class MainWindow(QMainWindow):
         """[1차(F5)] — 1차 계량 모드. 폼을 비우고 차량 번호부터 채우게 한다."""
         self._clear_form(silent=True)
         self._set_mode(MODE_FIRST)
-        self.vehicle_edit.setFocus()
-        self.vehicle_edit.selectAll()
+        self._focus_vehicle_field()
         self._notify("1차 대기 — 차량 번호·품명·거래처를 입력하고 [계량(F8)]을 누르세요.", 6000)
 
     def _on_second_mode(self) -> None:
@@ -1547,8 +1595,7 @@ class MainWindow(QMainWindow):
         """[1회(F7)] — 한 번 잰 중량을 그대로 실중량으로 완료하는 1회 계량."""
         self._clear_form(silent=True)
         self._set_mode(MODE_SINGLE)
-        self.vehicle_edit.setFocus()
-        self.vehicle_edit.selectAll()
+        self._focus_vehicle_field()
         self._notify(
             "1회 계량 — 차량 정보를 입력하고 한 번 잰 중량으로 [계량(F8)]을 누르세요.", 6000,
         )
@@ -2100,21 +2147,144 @@ class MainWindow(QMainWindow):
         self._update_markers(self.done_table)
         self._sync_form()
         if not silent:
-            self.vehicle_edit.setFocus()
+            self._focus_vehicle_field()
             self._notify("화면을 청소했습니다. (입력 초기화)", 3000)
 
+    # ------------------------------------------------------------------ #
+    # 차량 번호 클릭 드롭다운 — 저장 차량번호(등록 차량 + 과거 계량) 목록
+    # ------------------------------------------------------------------ #
+    def _setup_vehicle_popup(self) -> None:
+        """차량 번호 칸에 클릭·포커스 드롭다운을 붙인다 (분홍색 #f6dde2 스타일)."""
+        self._vehicle_model = QStringListModel(self)
+        comp = QCompleter(self._vehicle_model, self.vehicle_edit)
+        comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        comp.setFilterMode(Qt.MatchFlag.MatchContains)
+        comp.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        comp.setMaxVisibleItems(14)
+        popup = comp.popup()
+        popup.setObjectName("vehiclePopup")
+        # 팝업은 최상위 창이라 메인 창 스타일시트가 닿지 않을 수 있어 직접 지정한다
+        popup.setStyleSheet(
+            "QListView#vehiclePopup {"
+            " background:#f6dde2; color:#000000;"
+            " border:1px solid #808080;"
+            " font-size:9.5pt; font-weight:700;"
+            " selection-background-color:#0a55a8; selection-color:#ffffff; }"
+        )
+        self.vehicle_edit.setCompleter(comp)
+        self.vehicle_completer = comp
+        self._comp_vehicle_model = self._vehicle_model
+        comp.activated.connect(self._on_vehicle_choice_activated)
+        self._vehicle_popup_filter = _VehiclePopupFilter(self)
+        self.vehicle_edit.installEventFilter(self._vehicle_popup_filter)
+        self._refresh_vehicle_popup_list()
+
+    def _refresh_vehicle_popup_list(self) -> None:
+        """드롭다운 목록을 차량등록 + 과거 계량의 저장 차량번호로 다시 채운다."""
+        model = getattr(self, "_vehicle_model", None)
+        if model is None:
+            return
+        try:
+            values = self.db.saved_vehicle_numbers()
+        except Exception:
+            values = []
+        model.setStringList(values)
+
+    def _show_vehicle_popup(self) -> None:
+        """차량 번호 드롭다운을 바로 펼친다 (빈 칸이어도 전체 목록)."""
+        if not getattr(self, "vehicle_popup_enabled", True):
+            return
+        comp = getattr(self, "vehicle_completer", None)
+        if comp is None or not self.vehicle_edit.isEnabled():
+            return
+        self._refresh_vehicle_popup_list()
+        prefix = self.vehicle_edit.text().strip()
+        comp.setCompletionPrefix(prefix)
+        popup = comp.popup()
+        if comp.completionCount() <= 0:
+            popup.hide()
+            return
+        popup.setMinimumWidth(max(self.vehicle_edit.width(), 120))
+        comp.complete()
+
+    def _hide_vehicle_popup(self) -> None:
+        comp = getattr(self, "vehicle_completer", None)
+        if comp is not None and comp.popup().isVisible():
+            comp.popup().hide()
+
+    def _focus_vehicle_field(self) -> None:
+        """차량 번호 칸으로 커서를 옮기고 저장 목록 드롭다운을 연다."""
+        self.vehicle_edit.setFocus()
+        self.vehicle_edit.selectAll()
+        if getattr(self, "vehicle_popup_enabled", True):
+            QTimer.singleShot(0, self._show_vehicle_popup)
+
+    def _on_vehicle_choice_activated(self, value) -> None:
+        """드롭다운에서 차량번호를 고르면 저장 정보를 폼에 자동으로 채운다."""
+        plate = value if isinstance(value, str) else ""
+        if not plate:
+            plate = self.vehicle_edit.text().strip()
+        if plate:
+            self._apply_saved_vehicle(plate)
+
+    def _apply_saved_vehicle(self, plate: str) -> None:
+        """차량번호의 저장 정보를 폼에 채운다.
+
+        차량등록(vehicles) 우선, 없으면 같은 번호의 가장 최근 계량 기록을 쓴다.
+        저장값이 비어 있는 칸은 지우지 않고 그대로 둔다.
+        """
+        plate = (plate or "").strip()
+        if not plate:
+            return
+        src = self.db.get_vehicle(plate)
+        if src is None:
+            src = self.db.latest_weighing_by_vehicle(plate)
+        if src is None:
+            return
+        self._syncing = True
+        try:
+            self.vehicle_edit.setText(plate)
+            for attr, key in (
+                ("company_edit", "company_affil"),
+                ("item_edit", "item"),
+                ("customer_edit", "customer"),
+                ("driver_edit", "driver"),
+            ):
+                val = str(src.get(key) or "").strip()
+                if val:
+                    getattr(self, attr).setText(val)
+            mgr = str(src.get("manager") or "").strip()
+            if mgr:
+                self.manager_combo.setCurrentText(mgr)
+            try:
+                pax = int(src.get("passengers") or 0)
+            except (TypeError, ValueError):
+                pax = 0
+            if pax > 0:
+                self.passengers_edit.setText(str(pax))
+            d = str(src.get("direction") or "").strip()
+            if d in DIRECTIONS:
+                self.direction_combo.setCurrentText(d)
+            if self.manual_btn.isChecked():
+                tare = float(src.get("tare_weight") or 0)
+                if tare > 0:
+                    self.first_weight_edit.setText(_fmt_weight_trim(tare))
+        finally:
+            self._syncing = False
+        self._sync_form()
+        self._notify(f"차량 {plate} 정보를 채웠습니다 — [계량(F8)]", 4000)
+
     def _refresh_completers(self) -> None:
+        # 차량 번호는 클릭 드롭다운 전용 completer(_setup_vehicle_popup)를 따로 쓴다
+        self._refresh_vehicle_popup_list()
         for edit, model, values in (
-            (self.vehicle_edit, getattr(self, "_comp_vehicle_model", None), self.db.autocomplete_vehicle()),
             (self.customer_edit, getattr(self, "_comp_customer_model", None), self.db.autocomplete_customer()),
             (self.item_edit, getattr(self, "_comp_item_model", None), self.db.autocomplete_item()),
             (self.driver_edit, getattr(self, "_comp_driver_model", None), self.db.autocomplete_driver()),
         ):
             if model is None:
                 model = QStringListModel(self)
-                if edit is self.vehicle_edit:
-                    self._comp_vehicle_model = model
-                elif edit is self.customer_edit:
+                if edit is self.customer_edit:
                     self._comp_customer_model = model
                 elif edit is self.item_edit:
                     self._comp_item_model = model
@@ -2155,14 +2325,19 @@ class MainWindow(QMainWindow):
                 "과부하(OL) 상태에서는 계량할 수 없습니다. 차량/화물을 내린 뒤 다시 시도하세요.",
             )
             return None
-        if f.status != "ST":
-            QMessageBox.warning(
-                self, "중량 불안정 (US)",
-                "중량이 아직 안정(ST)되지 않았습니다.\n"
-                "LED 판 아래 안정 표시가 초록(안정)이 된 뒤 계량하세요.",
-            )
-            return None
-        return f
+        if f.status == "ST":
+            return f
+        if f.status == "US" and getattr(self, "allow_unstable", True):
+            # 환경설정 '불안정(US) 상태에서도 계량 허용' 이 켜져 있으면 그대로 반환한다.
+            # 저장 안내 메시지에 '불안정 중량으로 저장됨' 이 붙는다.
+            return f
+        QMessageBox.warning(
+            self, "중량 불안정 (US)",
+            "중량이 아직 안정(ST)되지 않았습니다.\n"
+            "LED 판 아래 안정 표시가 초록(안정)이 된 뒤 계량하세요.\n\n"
+            "(환경설정의 '불안정(US) 상태에서도 계량 허용'을 켜면 US 상태에서도 계량됩니다)",
+        )
+        return None
 
     def _source_weight(self, which: str) -> Optional[tuple]:
         """계량할 중량과 단위 — 수동이면 입력 칸, 아니면 CI-200 ST 프레임."""
@@ -2182,10 +2357,13 @@ class MainWindow(QMainWindow):
             rec = self._current_record
             unit = (rec.get("unit") if rec and rec.get("unit") else None) \
                 or self.db.get_setting("unit") or "kg"
+            self._last_source_unstable = False
             return float(v), unit
         frame = self._stable_frame_or_warn()
         if frame is None:
+            self._last_source_unstable = False
             return None
+        self._last_source_unstable = (frame.status == "US")
         return float(frame.weight), (frame.unit or self.db.get_setting("unit") or "kg")
 
     def _require_pink_fields(self) -> bool:
@@ -2263,11 +2441,14 @@ class MainWindow(QMainWindow):
         self.refresh_done()
         self._refresh_completers()
         self._sync_form()
-        self._notify(
+        msg = (
             f"1차 계량 저장: {rec['weigh_no']} · {rec['vehicle_no']} · "
             f"{_fmt_weight_trim(rec['first_weight'])} {rec['unit']} — 2차 대기. "
-            "출차 후 [2차(F6)] → [계량(F8)]", 8000,
+            "출차 후 [2차(F6)] → [계량(F8)]"
         )
+        if self._last_source_unstable:
+            msg += " · 불안정 중량으로 저장됨"
+        self._notify(msg, 8000)
 
     def _find_target_waiting(self) -> Optional[Dict[str, Any]]:
         """2차 계량 대상: 폼의 차량번호로 우선 찾고, 없으면 선택된 1차 대기 기록."""
@@ -2346,6 +2527,8 @@ class MainWindow(QMainWindow):
             msg += " — 계량증명서 자동 출력"
         elif printed is False:
             msg += " — 기본 프린터 없음, [전표(P)]로 인쇄하세요"
+        if self._last_source_unstable:
+            msg += " · 불안정 중량으로 저장됨"
         self._notify(msg, 10000)
 
     def _do_single_complete(self) -> None:
@@ -2363,6 +2546,7 @@ class MainWindow(QMainWindow):
         manual = self.manual_btn.isChecked()
 
         if manual:
+            self._last_source_unstable = False
             raw1 = (self.first_weight_edit.text() or "").strip()
             w1 = _parse_number(raw1)
             if raw1 in ("", "--", "-", "1회") or w1 is None or w1 < 0:
@@ -2401,10 +2585,13 @@ class MainWindow(QMainWindow):
                     passengers=fields["passengers"], direction=fields["direction"],
                 )
         else:
-            src = self._stable_frame_or_warn()
-            if src is None:
+            frame = self._stable_frame_or_warn()
+            if frame is None:
+                self._last_source_unstable = False
                 return
-            w1, unit = src
+            self._last_source_unstable = (frame.status == "US")
+            w1 = float(frame.weight)
+            unit = frame.unit or unit
             rid = self.db.save_single_weighing(
                 fields["vehicle_no"], float(w1),
                 customer=fields["customer"], item=fields["item"],
@@ -2435,6 +2622,8 @@ class MainWindow(QMainWindow):
             msg += " — 계량증명서 자동 출력"
         elif printed is False:
             msg += " — 기본 프린터 없음, [전표(P)]로 인쇄하세요"
+        if self._last_source_unstable:
+            msg += " · 불안정 중량으로 저장됨"
         self._notify(msg, 10000)
 
     def _auto_print_slip(self, rec: Dict[str, Any]) -> Optional[bool]:
@@ -3097,6 +3286,8 @@ class MainWindow(QMainWindow):
             self.set_ticket_note.setText(st.get("ticket_note", ""))
             self.set_show_price.setChecked(self._bool_setting("show_price", False))
             self.set_auto_print.setChecked(self._bool_setting("auto_print", True))
+            self.set_allow_unstable.setChecked(self._bool_setting("allow_unstable", True))
+            self.set_vehicle_popup.setChecked(self._bool_setting("vehicle_popup_enabled", True))
 
             i = self.print_format_combo.findData(fmt)
             self.print_format_combo.blockSignals(True)
@@ -3123,11 +3314,29 @@ class MainWindow(QMainWindow):
             "ticket_note": self.set_ticket_note.text().strip(),
             "show_price": "1" if self.set_show_price.isChecked() else "0",
             "auto_print": "1" if self.set_auto_print.isChecked() else "0",
+            "allow_unstable": "1" if self.set_allow_unstable.isChecked() else "0",
+            "vehicle_popup_enabled": "1" if self.set_vehicle_popup.isChecked() else "0",
         }
         old_unit = self.db.get_setting("unit")
         old_show = self.show_price
+        old_allow_unstable = self.allow_unstable
+        old_popup = self.vehicle_popup_enabled
         self.db.set_settings(values)
         self._apply_settings_flags()
+        if old_popup and not self.vehicle_popup_enabled:
+            comp = getattr(self, "vehicle_completer", None)
+            if comp is not None:
+                comp.popup().hide()
+        if old_allow_unstable != self.allow_unstable:
+            self._notify(
+                "불안정(US) 중량 계량을 " + ("허용했습니다." if self.allow_unstable else "막았습니다 (안정 ST만 계량)."),
+                4000,
+            )
+        elif old_popup != self.vehicle_popup_enabled:
+            self._notify(
+                "차량번호 클릭 목록 표시를 " + ("켰습니다." if self.vehicle_popup_enabled else "껐습니다."),
+                4000,
+            )
         self._refresh_ports()
         fmt = values["print_format"]
         i = self.print_format_combo.findData(fmt)
