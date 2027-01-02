@@ -18,6 +18,15 @@ import java.util.concurrent.Executors
 
 data class MonitorEntry(val time: String, val text: String)
 
+/** 보낸 제어 명령(접점·영점)의 저울 메아리 확인 결과. */
+data class AckOutcome(
+    val confirmed: Boolean,
+    val command: PendingCommand,
+    val echo: CommandEcho?,
+    val timestampMs: Long,
+    val simulated: Boolean
+)
+
 class MainActivity : AppCompatActivity() {
 
     lateinit var db: WeighbridgeDb
@@ -26,9 +35,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connPill: TextView
     private lateinit var bottomNav: BottomNavigationView
 
-    private lateinit var weighFrag: WeighFragment
-    private lateinit var waitingFrag: WaitingFragment
-    private lateinit var doneFrag: DoneFragment
+    private lateinit var monitorFrag: MonitorFragment
     private lateinit var settingsFrag: SettingsFragment
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -71,13 +78,13 @@ class MainActivity : AppCompatActivity() {
     private var tcpServer: Ci200TcpServer? = null
     private var sourceGen = 0
 
-    /** 원격 영점 명령 등 소켓 쓰기 전용 백그라운드 스레드 (UI 스레드에서 소켓 쓰기 금지). */
+    /** 원격 영점·접점 설정 명령 등 소켓 쓰기 전용 백그라운드 스레드 (UI 스레드에서 소켓 쓰기 금지). */
     private val txExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "Ci200ZeroTx").apply { isDaemon = true }
     }
 
     // ------------------------------------------------------------------
-    // F31=4 명령 모드 중량 자동 요청 (D{dd}KW 폴링, v1.0.4)
+    // F31=4 명령 모드 중량 자동 요청 (D{dd}KW 폴링)
     // ------------------------------------------------------------------
     @Volatile
     private var pollRunning: Boolean = false
@@ -93,6 +100,13 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     var pollCount: Long = 0L
         private set
+
+    // ------------------------------------------------------------------
+    // 명령 적용 확인 (저울 메아리 ACK, v2.0.0)
+    // ------------------------------------------------------------------
+    private val ackTracker = CommandAckTracker()
+    private val ackCallbacks = HashMap<Long, (AckOutcome) -> Unit>()
+    private val ackTimeouts = HashMap<Long, Runnable>()
 
     // ------------------------------------------------------------------
     // 수신 모니터 (설정 화면 콘솔)
@@ -114,24 +128,19 @@ class MainActivity : AppCompatActivity() {
         connPill = findViewById(R.id.connPill)
         bottomNav = findViewById(R.id.bottomNav)
 
-        weighFrag = findOrAdd("weigh", WeighFragment()) as WeighFragment
-        waitingFrag = findOrAdd("waiting", WaitingFragment()) as WaitingFragment
-        doneFrag = findOrAdd("done", DoneFragment()) as DoneFragment
+        monitorFrag = findOrAdd("monitor", MonitorFragment()) as MonitorFragment
         settingsFrag = findOrAdd("settings", SettingsFragment()) as SettingsFragment
 
         bottomNav.setOnItemSelectedListener { item ->
             val index = when (item.itemId) {
-                R.id.nav_weigh -> 0
-                R.id.nav_waiting -> 1
-                R.id.nav_done -> 2
-                R.id.nav_settings -> 3
+                R.id.nav_settings -> 1
                 else -> 0
             }
             showTab(index)
             true
         }
         showTab(0)
-        bottomNav.selectedItemId = R.id.nav_weigh
+        bottomNav.selectedItemId = R.id.nav_monitor
 
         restartSource()
     }
@@ -146,7 +155,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun showTab(index: Int) {
-        val fragments = arrayListOf<Fragment>(weighFrag, waitingFrag, doneFrag, settingsFrag)
+        val fragments = arrayListOf<Fragment>(monitorFrag, settingsFrag)
         val idx = index.coerceIn(0, fragments.size - 1)
         val target = fragments[idx]
         val tx = supportFragmentManager.beginTransaction()
@@ -155,26 +164,14 @@ class MainActivity : AppCompatActivity() {
         }
         tx.commitAllowingStateLoss()
         when (idx) {
-            1 -> waitingFrag.onShown()
-            2 -> doneFrag.onShown()
-            3 -> settingsFrag.onShown()
-            else -> weighFrag.onShown()
+            1 -> settingsFrag.onShown()
+            else -> monitorFrag.onShown()
         }
     }
 
-    fun openSecondWeighing(record: Weighing) {
-        bottomNav.selectedItemId = R.id.nav_weigh
-        showTab(0)
-        weighFrag.loadSecondWeighing(record)
-    }
-
-    fun notifyDataChanged() {
-        if (isAddedFragment(waitingFrag)) waitingFrag.reload()
-        if (isAddedFragment(doneFrag)) doneFrag.reload()
-    }
-
-    private fun isAddedFragment(f: Fragment): Boolean {
-        return f.isAdded && f.view != null
+    /** 모니터 화면의 '연결 설정' 배너 버튼에서 설정 탭으로 이동할 때. */
+    fun openSettingsTab() {
+        bottomNav.selectedItemId = R.id.nav_settings
     }
 
     fun addFrameListener(l: (Ci200Frame) -> Unit) {
@@ -299,7 +296,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * CI-600 접점 설정값 명령(D{dd}S{step}{5자리} CR LF)을 현재 활성 소켓으로 보낸다 (v1.0.5).
+     * CI-600 접점 설정값 명령(D{dd}S{step}{5자리} CR LF)을 현재 활성 소켓으로 보낸다.
      * 영점(D{dd}KZ)과 똑같은 충돌 방지 창(pollLock + 500ms 폴링 정지) 안에서 보낸다.
      */
     fun sendSetpointCommand(deviceId: Int, step: Int, rawIntValue: Int, onResult: (Boolean) -> Unit) {
@@ -350,6 +347,72 @@ class MainActivity : AppCompatActivity() {
     fun previewSetpointSimulator(deviceId: Int, step: Int, rawIntValue: Int) {
         val ascii = Ci200Protocol.setpointCommandAscii(deviceId, step, rawIntValue)
         appendEvent("시뮬레이터: ${step}차 접점 전송 미리보기 ($ascii)")
+    }
+
+    // ------------------------------------------------------------------
+    // 명령 적용 확인 (저울 메아리 ACK) — 접점 S1/S2 · 영점 KZ
+    // ------------------------------------------------------------------
+    /**
+     * 보낸 명령([ascii], 예: "D00S100200" · "D00KZ")의 저울 메아리를 [PendingCommand.timeoutMs](기본 1.8초) 동안 기다린다.
+     *  - 정확히 같은 메아리가 들어오면 onResult(AckOutcome(confirmed = true, ...)) 를 메인 스레드로 부른다.
+     *  - 시간 안에 오지 않으면 onResult(AckOutcome(confirmed = false, ...)).
+     *  - [simulated] 이면 실제 저울 대신 120ms 뒤 같은 메아리를 시뮬레이터가 돌려준 것처럼 처리한다.
+     * 결과는 한 번만, 메인 스레드에서 호출된다.
+     */
+    fun awaitCommandAck(ascii: String, label: String, simulated: Boolean, onResult: (AckOutcome) -> Unit) {
+        val pending = ackTracker.register(ascii, label, System.currentTimeMillis()) ?: return
+        ackCallbacks[pending.id] = onResult
+        val timeout = Runnable {
+            ackTimeouts.remove(pending.id)
+            val cb = ackCallbacks.remove(pending.id)
+            // 이미 다른 메아리 처리에서 만료됐더라도, 기다리던 콜백은 반드시 한 번 '응답 없음'으로 부른다
+            val removed = ackTracker.cancel(pending.id) ?: pending
+            if (cb != null) {
+                cb(AckOutcome(false, removed, null, System.currentTimeMillis(), simulated))
+            }
+        }
+        ackTimeouts[pending.id] = timeout
+        mainHandler.postDelayed(timeout, pending.timeoutMs)
+        if (simulated) {
+            val echo = CommandEchoParser.parse(ascii)
+            if (echo != null) {
+                mainHandler.postDelayed({ deliverEcho(echo, simulated = true) }, SIM_ECHO_DELAY_MS)
+            }
+        }
+    }
+
+    /** 소스(서버/클라이언트)에서 들어온 메아리를 메인 스레드에서 확인 처리한다. */
+    private fun onEchoFromSource(gen: Int, echo: CommandEcho) {
+        mainHandler.post {
+            if (gen != sourceGen) return@post
+            deliverEcho(echo, simulated = false)
+        }
+    }
+
+    private fun deliverEcho(echo: CommandEcho, simulated: Boolean) {
+        if (echo.kind == CommandEchoKind.WEIGHT_REQUEST) return
+        val now = System.currentTimeMillis()
+        val matched = ackTracker.match(echo, now) ?: return
+        ackTimeouts.remove(matched.id)?.let { mainHandler.removeCallbacks(it) }
+        val cb = ackCallbacks.remove(matched.id)
+        val labelText = if (matched.label.isNotBlank()) " — ${matched.label}" else ""
+        val simText = if (simulated) " (시뮬레이터)" else ""
+        appendEvent("[ACK 확인] ${echo.ascii}$labelText 적용 확인$simText")
+        cb?.invoke(AckOutcome(true, matched, echo, now, simulated))
+    }
+
+    /** 연결이 바뀌거나 화면이 닫힐 때, 아직 응답을 기다리는 확인 요청을 모두 '응답 없음'으로 정리한다. */
+    private fun failAllPendingAcks() {
+        val ids = ArrayList(ackCallbacks.keys)
+        for (id in ids) {
+            ackTimeouts.remove(id)?.let { mainHandler.removeCallbacks(it) }
+            val removed = ackTracker.cancel(id)
+            val cb = ackCallbacks.remove(id)
+            if (removed != null && cb != null) {
+                cb(AckOutcome(false, removed, null, System.currentTimeMillis(), false))
+            }
+        }
+        ackTracker.clear()
     }
 
     // ------------------------------------------------------------------
@@ -419,7 +482,7 @@ class MainActivity : AppCompatActivity() {
     /**
      * intervalMs 마다 D{dd}KW 를 보내 저울의 22바이트 중량 프레임을 유도한다 (백그라운드 스레드).
      * sendZeroCommand()·sendSetpointCommand() 가 pollPausedUntil 을 세우면 그 동안은 보내지 않는다 — 제어 명령과 겹치지 않는다.
-     * 송신(D00KW)은 수신 모니터에 남기지 않고 pollCount 로만 조용히 센다.
+     * 송신(D{dd}KW)은 수신 모니터에 남기지 않고 pollCount 로만 조용히 센다.
      */
     private fun pollLoop(
         server: Ci200TcpServer?,
@@ -465,6 +528,7 @@ class MainActivity : AppCompatActivity() {
 
         sourceGen++
         val gen = sourceGen
+        failAllPendingAcks()
         stopSourcesOnly()
         latestFrame = null
         sourcePeer = ""
@@ -485,7 +549,8 @@ class MainActivity : AppCompatActivity() {
                 onState = { state -> onStateFromSource(gen, state) },
                 onEvent = { text -> onEventFromSource(gen, text) },
                 onPeer = { peer -> onPeerFromSource(gen, peer) },
-                onRaw = { data -> onRawFromSource(gen, data) }
+                onRaw = { data -> onRawFromSource(gen, data) },
+                onCommandEcho = { echo -> onEchoFromSource(gen, echo) }
             )
             tcpServer = server
             server.start()
@@ -497,7 +562,8 @@ class MainActivity : AppCompatActivity() {
                 onState = { state -> onStateFromSource(gen, state) },
                 onEvent = { text -> onEventFromSource(gen, text) },
                 onPeer = { peer -> onPeerFromSource(gen, peer) },
-                onRaw = { data -> onRawFromSource(gen, data) }
+                onRaw = { data -> onRawFromSource(gen, data) },
+                onCommandEcho = { echo -> onEchoFromSource(gen, echo) }
             )
             tcpClient = client
             client.start()
@@ -506,6 +572,7 @@ class MainActivity : AppCompatActivity() {
 
     fun stopSource() {
         sourceGen++
+        failAllPendingAcks()
         stopSourcesOnly()
         latestFrame = null
         sourcePeer = ""
@@ -583,53 +650,52 @@ class MainActivity : AppCompatActivity() {
         for (l in ArrayList(stateListeners)) l(state)
     }
 
+    /** 상단 연결 배지: ● 연결됨(초록) / ● 연결 중(호박) / ● 연결 안 됨(회색·빨강) */
     private fun updatePill(state: String) {
         val text: String
-        val colorRes: Int
+        val bgRes: Int
+        val textRes: Int
         when (state) {
             "sim" -> {
-                text = "SIM"
-                colorRes = R.color.orange_sim
+                text = "● 시뮬레이터"
+                bgRes = R.color.pill_warn_bg
+                textRes = R.color.pill_warn_text
             }
-            "listening" -> {
-                text = "대기 :$activeListenPort"
-                colorRes = R.color.gray_conn
+            "listening", "connecting", "reconnecting" -> {
+                text = "● 연결 중"
+                bgRes = R.color.pill_warn_bg
+                textRes = R.color.pill_warn_text
             }
             "connected" -> {
-                if (!isSimMode && isTcpServerMode) {
-                    text = if (sourcePeer.isNotEmpty()) "수신됨 ($sourcePeer)" else "수신됨"
-                } else {
-                    text = "Wi-Fi 연결됨"
-                }
-                colorRes = R.color.green_ok
-            }
-            "connecting", "reconnecting" -> {
-                text = "연결 중…"
-                colorRes = R.color.gray_conn
+                text = "● 연결됨"
+                bgRes = R.color.pill_ok_bg
+                textRes = R.color.pill_ok_text
             }
             "error" -> {
-                text = "연결 실패"
-                colorRes = R.color.red_conn
-            }
-            "disconnected" -> {
-                text = "끊김"
-                colorRes = R.color.red_conn
+                text = "● 연결 안 됨"
+                bgRes = R.color.pill_err_bg
+                textRes = R.color.pill_err_text
             }
             else -> {
-                text = "대기"
-                colorRes = R.color.gray_conn
+                text = "● 연결 안 됨"
+                bgRes = R.color.pill_off_bg
+                textRes = R.color.pill_off_text
             }
         }
         connPill.text = text
+        connPill.setTextColor(ContextCompat.getColor(this, textRes))
         val bg = GradientDrawable()
         bg.shape = GradientDrawable.RECTANGLE
         bg.cornerRadius = 14f * resources.displayMetrics.density
-        bg.setColor(ContextCompat.getColor(this, colorRes))
+        bg.setColor(ContextCompat.getColor(this, bgRes))
         connPill.background = bg
+        val px = resources.displayMetrics.density
+        connPill.setPadding((10f * px).toInt(), (5f * px).toInt(), (10f * px).toInt(), (5f * px).toInt())
     }
 
     override fun onDestroy() {
         sourceGen++
+        failAllPendingAcks()
         stopPolling()
         stopSourcesOnly()
         txExecutor.shutdownNow()
@@ -642,5 +708,8 @@ class MainActivity : AppCompatActivity() {
 
         /** 영점(D{dd}KZ)·접점 설정(D{dd}S…) 명령 송신 후 중량 요청(D{dd}KW)을 멈춰 두는 시간 — 저울이 명령을 처리할 시간. */
         private const val COMMAND_POLL_PAUSE_MS = 500L
+
+        /** 시뮬레이터 모드에서 보낸 명령의 메아리를 돌려주는 지연 (120ms). */
+        private const val SIM_ECHO_DELAY_MS = 120L
     }
 }

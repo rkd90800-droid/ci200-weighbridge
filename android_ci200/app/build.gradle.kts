@@ -11,8 +11,8 @@ android {
         applicationId = "kr.jbscale.ci200weighbridge"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.0.8"
+        versionCode = 10
+        versionName = "2.0.0"
     }
 
     buildTypes {

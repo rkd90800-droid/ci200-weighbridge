@@ -30,6 +30,7 @@ class Ci200TcpServer(
     private val onEvent: (String) -> Unit = {},
     private val onPeer: (String) -> Unit = {},
     private val onRaw: (ByteArray) -> Unit = {},
+    private val onCommandEcho: (CommandEcho) -> Unit = {},
     private val bindHost: String = "0.0.0.0",
     private val bindRetryDelayMs: Long = 1000L
 ) {
@@ -208,7 +209,13 @@ class Ci200TcpServer(
     }
 
     private fun readLoop(client: Socket, gen: Int, peer: String) {
-        val buffer = Ci200FrameBuffer()
+        val buffer = Ci200FrameBuffer(onCommandEcho = { echo ->
+            try {
+                onCommandEcho(echo)
+            } catch (e: Exception) {
+                // 메아리 콜백 오류는 수신 루프를 끊지 않는다
+            }
+        })
         val chunk = ByteArray(256)
         var reason = ""
         try {

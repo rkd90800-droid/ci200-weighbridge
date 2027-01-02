@@ -23,7 +23,8 @@ class Ci200TcpClient(
     private val reconnectDelayMs: Long = 2000L,
     private val onEvent: (String) -> Unit = {},
     private val onPeer: (String) -> Unit = {},
-    private val onRaw: (ByteArray) -> Unit = {}
+    private val onRaw: (ByteArray) -> Unit = {},
+    private val onCommandEcho: (CommandEcho) -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
@@ -87,7 +88,13 @@ class Ci200TcpClient(
     }
 
     private fun runLoop() {
-        val buffer = Ci200FrameBuffer()
+        val buffer = Ci200FrameBuffer(onCommandEcho = { echo ->
+            try {
+                onCommandEcho(echo)
+            } catch (e: Exception) {
+                // 메아리 콜백 오류는 연결 루프를 끊지 않는다
+            }
+        })
         while (running.get()) {
             onState("connecting")
             onEvent("클라이언트 연결 시도 $host:$port")

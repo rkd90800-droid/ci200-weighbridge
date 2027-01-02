@@ -438,40 +438,6 @@ private fun startsWithHeaderPrefix(candidate: ByteArray): Boolean {
     return head == "ST," || head == "US," || head == "OL,"
 }
 
-/**
- * 저울이 중계기(NetEye 등)를 통해 자기에게 보낸 명령을 그대로 되돌려 보내는(echo) 경우
- * "D00KW" / "D00KZ" 같은 5바이트 조각이나 접점 설정 "D00S101500" 같은 10바이트 조각이
- * CR LF 로 끝나 프레임 후보로 들어온다.
- * 이는 오류가 아니라 명령 메아리이므로 errorCount 를 올리지 않고 조용히 버린다.
- */
-private fun isCommandEcho(candidate: ByteArray): Boolean {
-    if (candidate.size == 5) {
-        val b0 = candidate[0].toInt()
-        val b1 = candidate[1].toInt()
-        val b2 = candidate[2].toInt()
-        val b3 = candidate[3].toInt()
-        val b4 = candidate[4].toInt()
-        if (b0 != 'D'.code) return false
-        if (b1 < '0'.code || b1 > '9'.code) return false
-        if (b2 < '0'.code || b2 > '9'.code) return false
-        if (b3 != 'K'.code) return false
-        return b4 == 'W'.code || b4 == 'Z'.code
-    }
-    if (candidate.size == Ci200Protocol.SETPOINT_COMMAND_LENGTH) {
-        // 'D' dd 'S' step(1~6) 5자리 숫자 — 예: D00S101500
-        if (candidate[0].toInt() != 'D'.code) return false
-        if (candidate[1].toInt() !in '0'.code..'9'.code) return false
-        if (candidate[2].toInt() !in '0'.code..'9'.code) return false
-        if (candidate[3].toInt() != 'S'.code) return false
-        if (candidate[4].toInt() !in '1'.code..'6'.code) return false
-        for (i in 5 until candidate.size) {
-            if (candidate[i].toInt() !in '0'.code..'9'.code) return false
-        }
-        return true
-    }
-    return false
-}
-
 private fun resyncBuffer(input: ByteArray): ByteArray {
     var p = -1
     for (marker in HEADER_MARKERS) {
@@ -488,10 +454,14 @@ private fun resyncBuffer(input: ByteArray): ByteArray {
 /**
  * TCP/시리얼로 조각조각 들어오는 바이트를 모아 CR LF 쌍으로만 프레임을 가르는 버퍼.
  * Device ID 가 0x2C/0x0A 여도 22바이트가 그대로 보존된다.
+ *
+ * 저울이 보낸 명령을 그대로 되돌려 보내는 메아리(예: "D00S100200", "D00KZ", "D00KW")는
+ * 오류로 세지 않고 [onCommandEcho] 로 넘긴다 (v2.0.0 — 접점·영점 적용 확인용).
  */
 class Ci200FrameBuffer(
     private val strictLength: Boolean = false,
-    private val maxBuffer: Int = 4096
+    private val maxBuffer: Int = 4096,
+    private val onCommandEcho: (CommandEcho) -> Unit = {}
 ) {
     private var buf: ByteArray = ByteArray(0)
 
@@ -522,7 +492,13 @@ class Ci200FrameBuffer(
                 frames.add(candidate)
                 continue
             }
-            if (isCommandEcho(candidate)) {
+            val echo = CommandEchoParser.parseBytes(candidate)
+            if (echo != null) {
+                try {
+                    onCommandEcho(echo)
+                } catch (e: Exception) {
+                    // 메아리 콜백 오류가 프레임 파싱을 막지 않는다
+                }
                 continue
             }
 

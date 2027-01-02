@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">계량 관리 V8.0</string>
-    <string name="tab_weigh">계량</string>
-    <string name="tab_waiting">체류</string>
-    <string name="tab_done">완료</string>
+    <string name="app_name">CI-600 모니터</string>
+    <string name="tab_monitor">모니터</string>
     <string name="tab_settings">설정</string>
 </resources>
