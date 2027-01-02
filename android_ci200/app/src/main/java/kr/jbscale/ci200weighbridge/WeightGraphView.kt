@@ -11,13 +11,15 @@ import android.view.View
 import kotlin.math.min
 
 /**
- * 실시간 중량 그래프 (v1.0.7) — 가벼운 커스텀 View, 외부 차트 라이브러리 없음.
+ * 실시간 중량 그래프 (v1.0.7 → v1.0.8 기록 주기 추가) — 가벼운 커스텀 View, 외부 차트 라이브러리 없음.
  *
  *  - 어두운 배경(#0F1419)에 가로·세로 눈금선과 Y축 중량 라벨(WeightFormat 소수 규칙)
  *  - SP1(1차 접점, 주황 점선) · SP2(2차 접점, 청록 점선) 기준선 + 라벨
  *  - 초록 발광 꺾은선 + 아래 채움 + 최신 점 강조
- *  - 30초 / 60초 / 5분 창, 일시정지(화면 정지), 초기화
- *  - 표본은 WeightHistory(최대 5분 이상)에 보관하며 들어오는 모든 유효 중량(음수 포함)을 기록한다.
+ *  - 기록 주기(실시간 / 1분 / 10분)마다 독립된 표본 버퍼(GraphSampleStore)
+ *  - 보기 구간: 실시간 30초/60초/5분, 1분 30분/1시간/6시간, 10분 6시간/24시간/7일
+ *  - 일시정지(화면 정지), 초기화(현재 모드만)
+ *  - 주기마다 끊김 임계(gapMs)가 달라 정상 1분·10분 간격은 항상 매끄럽게 이어진다.
  */
 class WeightGraphView @JvmOverloads constructor(
     context: Context,
@@ -25,12 +27,13 @@ class WeightGraphView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
-    private val history = WeightHistory()
+    private val store = GraphSampleStore()
 
     private var format = WeightFormatConfig()
     private var sp1: Double? = null
     private var sp2: Double? = null
-    private var windowMs: Long = DEFAULT_WINDOW_MS
+    private var intervalMode: GraphInterval = GraphInterval.REALTIME
+    private var windowMs: Long = GraphInterval.REALTIME.defaultWindowMs
     private var paused: Boolean = false
     private var pausedAtMs: Long = 0L
 
@@ -127,17 +130,33 @@ class WeightGraphView @JvmOverloads constructor(
     private val linePath = Path()
     private val fillPath = Path()
 
-    /** 유효 중량 표본을 기록한다. 일시정지 중에도 기록은 계속되어 재개하면 이어서 보인다. */
+    /** 현재 기록 주기의 버퍼에 유효 중량 표본을 기록한다. 일시정지 중에도 기록은 계속되어 재개하면 이어서 보인다. */
     fun addSample(timestampMs: Long, weight: Double): Boolean {
-        val added = history.add(timestampMs, weight)
+        val added = store.add(intervalMode, timestampMs, weight)
         if (added && !paused) postInvalidateOnAnimation()
         return added
     }
 
+    /** 현재 기록 주기의 버퍼만 비운다 (다른 주기 표본은 그대로). */
     fun clearSamples() {
-        history.clear()
+        store.clear(intervalMode)
         if (!paused) postInvalidateOnAnimation()
     }
+
+    /** 저장돼 있던 한 주기의 표본(오래된 순)을 그 주기의 버퍼로 복원한다. */
+    fun replaceSamples(mode: GraphInterval, samples: List<WeightSample>) {
+        store.replaceAll(mode, samples)
+        if (mode == intervalMode && !paused) postInvalidateOnAnimation()
+    }
+
+    /** 기록 주기(실시간 / 1분 / 10분)를 바꾼다. 버퍼는 주기마다 따로라 바꿔도 서로 섞이지 않는다. */
+    fun setIntervalMode(mode: GraphInterval) {
+        if (intervalMode == mode) return
+        intervalMode = mode
+        postInvalidateOnAnimation()
+    }
+
+    fun getIntervalMode(): GraphInterval = intervalMode
 
     fun setWindowMs(ms: Long) {
         if (ms <= 0L || windowMs == ms) return
@@ -172,7 +191,9 @@ class WeightGraphView @JvmOverloads constructor(
     /** 현재 창(또는 일시정지한 순간)의 최소·최대·현재·표본 수. */
     fun statsNow(): GraphStats {
         val now = effectiveNowMs()
-        return WeightGraphMath.graphStats(history.windowSamples(now, windowMs), now, windowMs)
+        return WeightGraphMath.graphStats(
+            store.windowSamples(intervalMode, now, windowMs), now, windowMs
+        )
     }
 
     /** 시간 축이 흐르도록 다시 그리기 (일시정지 중이면 아무 것도 안 함). */
@@ -198,11 +219,11 @@ class WeightGraphView @JvmOverloads constructor(
 
         val now = effectiveNowMs()
         val start = now - windowMs
-        val samples = history.visibleSamples(now, windowMs)
+        val samples = store.visibleSamples(intervalMode, now, windowMs)
         val range = WeightGraphMath.computeYAxis(samples, sp1, sp2)
 
         drawGrid(canvas, range, left, right, bottom, chartH)
-        drawTimeAxis(canvas, left, right, bottom, chartW, h)
+        drawTimeAxis(canvas, left, right, bottom, chartW, h, now)
         drawSetpointLine(canvas, sp1, "SP1", COLOR_SP1, range, left, right, top, bottom, chartH)
         drawSetpointLine(canvas, sp2, "SP2", COLOR_SP2, range, left, right, top, bottom, chartH)
 
@@ -225,28 +246,28 @@ class WeightGraphView @JvmOverloads constructor(
         }
     }
 
-    private fun drawTimeAxis(canvas: Canvas, left: Float, right: Float, bottom: Float, chartW: Float, viewH: Float) {
+    private fun drawTimeAxis(
+        canvas: Canvas,
+        left: Float,
+        right: Float,
+        bottom: Float,
+        chartW: Float,
+        viewH: Float,
+        nowMs: Long
+    ) {
         // 세로 눈금선 (위에서 아래까지)
         for (i in 0..4) {
             val x = left + chartW * i / 4f
             canvas.drawLine(x, topPadPx, x, bottom, timeGridPaint)
         }
+        val labels = GraphTimeAxis.tickLabels(intervalMode, windowMs, nowMs)
         val ty = viewH - 4f * density
         axisTextPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText("-" + elapsedLabel(windowMs), left, ty, axisTextPaint)
+        canvas.drawText(labels[0], left, ty, axisTextPaint)
         axisTextPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText("-" + elapsedLabel(windowMs / 2), left + chartW / 2f, ty, axisTextPaint)
+        canvas.drawText(labels[1], left + chartW / 2f, ty, axisTextPaint)
         axisTextPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("지금", right, ty, axisTextPaint)
-    }
-
-    private fun elapsedLabel(ms: Long): String {
-        val totalSec = Math.round(ms / 1000.0).toInt().coerceAtLeast(0)
-        return when {
-            totalSec < 60 -> "${totalSec}초"
-            totalSec % 60 == 0 -> "${totalSec / 60}분"
-            else -> "${totalSec / 60}분 ${totalSec % 60}초"
-        }
+        canvas.drawText(labels[2], right, ty, axisTextPaint)
     }
 
     private fun drawSetpointLine(
@@ -291,7 +312,12 @@ class WeightGraphView @JvmOverloads constructor(
     }
 
     private fun drawNoData(canvas: Canvas, left: Float, right: Float, top: Float, bottom: Float) {
-        canvas.drawText("실시간 중량 대기 중…", (left + right) / 2f, (top + bottom) / 2f + noDataPaint.textSize / 3f, noDataPaint)
+        val message = when (intervalMode) {
+            GraphInterval.REALTIME -> "실시간 중량 대기 중…"
+            GraphInterval.ONE_MIN -> "1분 기록 대기 중…"
+            GraphInterval.TEN_MIN -> "10분 기록 대기 중…"
+        }
+        canvas.drawText(message, (left + right) / 2f, (top + bottom) / 2f + noDataPaint.textSize / 3f, noDataPaint)
     }
 
     private fun drawTrace(
@@ -333,11 +359,12 @@ class WeightGraphView @JvmOverloads constructor(
         }
 
         val windowMsF = windowMs.toFloat()
+        val gapMs = intervalMode.gapMs
         for (s in samples) {
             val frac = ((s.timestampMs - startMs).coerceIn(0L, windowMs).toFloat()) / windowMsF
             val x = left + frac * chartW
             val y = bottom - range.fractionOf(s.weight) * chartH
-            val gapBreak = prevTs != 0L && s.timestampMs - prevTs > GAP_BREAK_MS
+            val gapBreak = prevTs != 0L && s.timestampMs - prevTs > gapMs
             if (!inSegment || gapBreak) {
                 finishSegment()
                 linePath.moveTo(x, y)
@@ -373,10 +400,6 @@ class WeightGraphView @JvmOverloads constructor(
     }
 
     companion object {
-        const val DEFAULT_WINDOW_MS = 60_000L
-        /** 이보다 오래 끊긴 표본 사이는 선을 잇지 않는다 (연결이 끊겼던 구간). */
-        const val GAP_BREAK_MS = 4_000L
-
         private val COLOR_BG = 0xFF0F1419.toInt()
         private val COLOR_GRID = 0xFF22303C.toInt()
         private val COLOR_TIME_GRID = 0xFF1A2732.toInt()

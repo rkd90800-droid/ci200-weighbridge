@@ -403,17 +403,96 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="실시간 중량 그래프"
+                    android:text="중량 그래프"
                     android:textColor="@color/royal_blue"
                     android:textSize="12sp"
                     android:textStyle="bold" />
 
-                <!-- 시간 범위 30초 / 60초 / 5분 · 일시정지/재개 · 초기화 -->
+                <!-- 기록 주기 (v1.0.8): 실시간 / 1분 / 10분 — LED 중량 표시는 주기와 무관하게 실시간 -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
+                    android:gravity="center_vertical"
                     android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="54dp"
+                        android:layout_height="wrap_content"
+                        android:text="기록 주기"
+                        android:textColor="@color/text_dark"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnModeRealtime"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="2dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingLeft="0dp"
+                        android:paddingRight="0dp"
+                        android:text="실시간"
+                        android:textColor="@color/royal_blue"
+                        android:textSize="11sp"
+                        app:cornerRadius="6dp"
+                        app:strokeColor="@color/royal_blue" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnMode1Min"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="2dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingLeft="0dp"
+                        android:paddingRight="0dp"
+                        android:text="1분"
+                        android:textColor="@color/royal_blue"
+                        android:textSize="11sp"
+                        app:cornerRadius="6dp"
+                        app:strokeColor="@color/royal_blue" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnMode10Min"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_weight="1"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="0dp"
+                        android:paddingLeft="0dp"
+                        android:paddingRight="0dp"
+                        android:text="10분"
+                        android:textColor="@color/royal_blue"
+                        android:textSize="11sp"
+                        app:cornerRadius="6dp"
+                        app:strokeColor="@color/royal_blue" />
+                </LinearLayout>
+
+                <!-- 보기 구간 (주기에 따라 라벨이 30초/60초/5분 ↔ 30분/1시간/6시간 ↔ 6시간/24시간/7일 로 바뀐다) · 일시정지/재개 · 초기화 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="54dp"
+                        android:layout_height="wrap_content"
+                        android:text="보기 구간"
+                        android:textColor="@color/text_dark"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnRange30"

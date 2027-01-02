@@ -46,9 +46,12 @@ class WeighFragment : Fragment() {
     private lateinit var btnSendSp1: MaterialButton
     private lateinit var btnSendSp2: MaterialButton
 
-    // v1.0.7: 실시간 중량 그래프
+    // v1.0.7 → v1.0.8: 중량 그래프 (기록 주기 실시간 / 1분 / 10분)
     private lateinit var graphView: WeightGraphView
     private lateinit var tvGraphStats: TextView
+    private lateinit var btnModeRealtime: MaterialButton
+    private lateinit var btnMode1Min: MaterialButton
+    private lateinit var btnMode10Min: MaterialButton
     private lateinit var btnRange30: MaterialButton
     private lateinit var btnRange60: MaterialButton
     private lateinit var btnRange300: MaterialButton
@@ -64,8 +67,16 @@ class WeighFragment : Fragment() {
     private var allowUnstableCached = true
     private var weightFormat = WeightFormatConfig()
 
-    private var rangeMs = WeightGraphView.DEFAULT_WINDOW_MS
+    private var intervalMode = GraphInterval.REALTIME
+    private var rangeMs = GraphInterval.REALTIME.defaultWindowMs
     private var graphPaused = false
+
+    /** 1분 · 10분 예약 기록 게이트 (기록 주기마다 따로). */
+    private val intervalGates = HashMap<GraphInterval, IntervalSampleGate>()
+
+    /** 마지막으로 받은 유효 중량 — 1분·10분 예약 기록은 이 값(5초 안의 것)을 기록한다. */
+    private var lastValidWeight: Double? = null
+    private var lastValidAtMs: Long = 0L
 
     private val clockFormat = SimpleDateFormat("MM-dd HH:mm:ss", Locale.KOREA)
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -149,6 +160,9 @@ class WeighFragment : Fragment() {
 
         graphView = view.findViewById(R.id.weightGraph)
         tvGraphStats = view.findViewById(R.id.tvGraphStats)
+        btnModeRealtime = view.findViewById(R.id.btnModeRealtime)
+        btnMode1Min = view.findViewById(R.id.btnMode1Min)
+        btnMode10Min = view.findViewById(R.id.btnMode10Min)
         btnRange30 = view.findViewById(R.id.btnRange30)
         btnRange60 = view.findViewById(R.id.btnRange60)
         btnRange300 = view.findViewById(R.id.btnRange300)
@@ -273,25 +287,79 @@ class WeighFragment : Fragment() {
     }
 
     // ------------------------------------------------------------------
-    // 실시간 중량 그래프 (v1.0.7)
+    // 중량 그래프 (v1.0.7 → v1.0.8 기록 주기 추가)
     // ------------------------------------------------------------------
     private fun setupGraph() {
+        intervalMode = GraphInterval.fromKey(db.getSetting(WeighbridgeDb.SETTING_GRAPH_INTERVAL))
+        rangeMs = intervalMode.defaultWindowMs
+        graphView.setIntervalMode(intervalMode)
         graphView.setWindowMs(rangeMs)
         graphView.setFormat(weightFormat)
-        btnRange30.setOnClickListener { selectRange(30_000L) }
-        btnRange60.setOnClickListener { selectRange(60_000L) }
-        btnRange300.setOnClickListener { selectRange(300_000L) }
+        loadSavedGraphSamples()
+        btnModeRealtime.setOnClickListener { selectIntervalMode(GraphInterval.REALTIME) }
+        btnMode1Min.setOnClickListener { selectIntervalMode(GraphInterval.ONE_MIN) }
+        btnMode10Min.setOnClickListener { selectIntervalMode(GraphInterval.TEN_MIN) }
+        btnRange30.setOnClickListener { selectPreset(0) }
+        btnRange60.setOnClickListener { selectPreset(1) }
+        btnRange300.setOnClickListener { selectPreset(2) }
         btnGraphPause.setOnClickListener { toggleGraphPause() }
         btnGraphReset.setOnClickListener { resetGraph() }
+        updateRangeButtonLabels()
+        styleModeButtons()
         styleRangeButtons()
         stylePauseButton()
     }
 
-    private fun selectRange(ms: Long) {
-        rangeMs = ms
-        graphView.setWindowMs(ms)
+    /** 기록 주기의 예약 게이트를 돌려준다 (없으면 만든다). */
+    private fun gateFor(mode: GraphInterval): IntervalSampleGate =
+        intervalGates.getOrPut(mode) { IntervalSampleGate(mode.recordIntervalMs) }
+
+    /**
+     * 앱을 다시 켰을 때 SQLite(graph_samples)에 저장된 1분·10분 표본을 그 주기의 버퍼로 복원한다.
+     * 게이트는 마지막 저장 표본 시각에 맞춰, 오래됐으면 첫 유효 중량을 바로 기록하고 최근이면 남은 시간만 채운다.
+     */
+    private fun loadSavedGraphSamples() {
+        for (m in listOf(GraphInterval.ONE_MIN, GraphInterval.TEN_MIN)) {
+            val saved = db.loadGraphSamples(m.key)
+            if (saved.isEmpty()) continue
+            graphView.replaceSamples(m, saved)
+            gateFor(m).seed(saved.last().timestampMs)
+        }
+    }
+
+    /** 기록 주기 전환: 설정에 저장하고, 그 주기의 보기 구간·버튼·축을 바로 바꾼다. LED 중량 표시는 영향받지 않는다. */
+    private fun selectIntervalMode(newMode: GraphInterval) {
+        if (intervalMode == newMode) return
+        intervalMode = newMode
+        db.setSetting(WeighbridgeDb.SETTING_GRAPH_INTERVAL, newMode.key)
+        if (newMode.isScheduled) {
+            // 모드에 들어오면 첫 유효 중량을 바로 1점 기록하고, 그 뒤부터 주기 간격을 센다.
+            gateFor(newMode).reset()
+        }
+        rangeMs = newMode.defaultWindowMs
+        graphView.setIntervalMode(newMode)
+        graphView.setWindowMs(rangeMs)
+        updateRangeButtonLabels()
+        styleModeButtons()
         styleRangeButtons()
         refreshGraphUi()
+    }
+
+    /** 보기 구간 칩 0·1·2 (라벨과 길이는 지금 기록 주기에 따른다). */
+    private fun selectPreset(index: Int) {
+        val presets = intervalMode.presets
+        val idx = index.coerceIn(0, presets.size - 1)
+        rangeMs = presets[idx].windowMs
+        graphView.setWindowMs(rangeMs)
+        styleRangeButtons()
+        refreshGraphUi()
+    }
+
+    private fun updateRangeButtonLabels() {
+        val presets = intervalMode.presets
+        btnRange30.text = presets[0].label
+        btnRange60.text = presets[1].label
+        btnRange300.text = presets[2].label
     }
 
     private fun toggleGraphPause() {
@@ -301,9 +369,25 @@ class WeighFragment : Fragment() {
         refreshGraphUi()
     }
 
+    /** 초기화: 지금 고른 기록 주기의 표본만 지운다 (1분·10분은 저장된 graph_samples 행도 그 주기만 삭제). */
     private fun resetGraph() {
         graphView.clearSamples()
+        if (intervalMode.isScheduled) {
+            db.deleteGraphSamples(intervalMode.key)
+            gateFor(intervalMode).reset()
+        }
         refreshGraphUi()
+    }
+
+    private fun styleModeButtons() {
+        val ctx = context ?: return
+        val activeBg = ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.royal_blue))
+        val transparent = ColorStateList.valueOf(Color.TRANSPARENT)
+        val blue = ContextCompat.getColor(ctx, R.color.royal_blue)
+        val white = ContextCompat.getColor(ctx, R.color.white)
+        styleToggleButton(btnModeRealtime, intervalMode == GraphInterval.REALTIME, activeBg, transparent, blue, white)
+        styleToggleButton(btnMode1Min, intervalMode == GraphInterval.ONE_MIN, activeBg, transparent, blue, white)
+        styleToggleButton(btnMode10Min, intervalMode == GraphInterval.TEN_MIN, activeBg, transparent, blue, white)
     }
 
     private fun styleRangeButtons() {
@@ -312,9 +396,10 @@ class WeighFragment : Fragment() {
         val transparent = ColorStateList.valueOf(Color.TRANSPARENT)
         val blue = ContextCompat.getColor(ctx, R.color.royal_blue)
         val white = ContextCompat.getColor(ctx, R.color.white)
-        styleToggleButton(btnRange30, rangeMs == 30_000L, activeBg, transparent, blue, white)
-        styleToggleButton(btnRange60, rangeMs == 60_000L, activeBg, transparent, blue, white)
-        styleToggleButton(btnRange300, rangeMs == 300_000L, activeBg, transparent, blue, white)
+        val presets = intervalMode.presets
+        styleToggleButton(btnRange30, rangeMs == presets[0].windowMs, activeBg, transparent, blue, white)
+        styleToggleButton(btnRange60, rangeMs == presets[1].windowMs, activeBg, transparent, blue, white)
+        styleToggleButton(btnRange300, rangeMs == presets[2].windowMs, activeBg, transparent, blue, white)
     }
 
     private fun stylePauseButton() {
@@ -342,7 +427,11 @@ class WeighFragment : Fragment() {
         button.setTextColor(if (active) activeText else inactiveText)
     }
 
-    /** 들어온 유효 중량 표본(음수 포함)을 그래프에 기록한다. 과부하(OL)·숫자 없음 프레임은 버린다. */
+    /**
+     * 들어온 유효 중량 표본(음수 포함)을 기록한다. 과부하(OL)·숫자 없음 프레임은 버린다.
+     * 실시간 모드는 들어올 때마다 그래프 버퍼에만, 1분·10분 모드는 게이트가 허락할 때만(SQLite 에도) 기록한다.
+     * 어느 모드든 LED 중량 표시(renderLiveTick)는 이 함수와 무관하게 항상 실시간으로 갱신된다.
+     */
     private fun recordGraphSample(frame: Ci200Frame) {
         if (!isAdded || !::graphView.isInitialized) return
         val act = activity as? MainActivity ?: return
@@ -352,12 +441,44 @@ class WeighFragment : Fragment() {
         if (!frame.isStable && !frame.isUnstable) return
         val kg = frame.weightKg?.toDouble() ?: return
         if (!kg.isFinite()) return
-        graphView.addSample(System.currentTimeMillis(), kg)
+        val now = System.currentTimeMillis()
+        lastValidWeight = kg
+        lastValidAtMs = now
+        if (intervalMode == GraphInterval.REALTIME) {
+            graphView.addSample(now, kg)
+        } else {
+            recordScheduledIfDue(now)
+        }
     }
 
-    /** 그래프 통계 줄(최소·최대·현재·표본·경과)을 새로 그린다. */
+    /**
+     * 1분·10분 모드: 주기가 되었으면 마지막 유효 중량을 1점 기록한다(연결 중이고 5초 안에 받은 값만).
+     * 프레임 리스너가 부를 때도 있고 200ms 티커(refreshGraphUi)가 부를 때도 있다 — 같은 게이트를 쓰므로
+     * 한 주기에 한 점만 들어간다. 화면에 다른 탭이 떠 있어도(프래그먼트는 살아 있음) 계속 기록된다.
+     */
+    private fun recordScheduledIfDue(nowMs: Long) {
+        if (!isAdded || !::graphView.isInitialized || !::db.isInitialized) return
+        if (!intervalMode.isScheduled) return
+        val act = activity as? MainActivity ?: return
+        val connected = act.sourceState == "connected" || act.sourceState == "sim"
+        if (!connected) return
+        val kg = lastValidWeight ?: return
+        if (nowMs - lastValidAtMs > STALE_VALID_WEIGHT_MS) return
+        val gate = gateFor(intervalMode)
+        if (!gate.shouldRecord(nowMs)) return
+        graphView.addSample(nowMs, kg)
+        try {
+            db.insertGraphSample(intervalMode.key, nowMs, kg)
+            db.pruneGraphSamples(intervalMode.key, intervalMode.retentionMs, intervalMode.maxRows, nowMs)
+        } catch (e: Exception) {
+            // DB 저장 실패가 기록·표시를 막지 않는다
+        }
+    }
+
+    /** 그래프 통계 줄(최소·최대·현재·표본·다음 기록까지/경과)을 새로 그린다. */
     private fun refreshGraphUi() {
         if (!isAdded || !::graphView.isInitialized) return
+        recordScheduledIfDue(System.currentTimeMillis())
         graphView.setFormat(weightFormat)
         graphView.tick()
         val st = graphView.statsNow()
@@ -369,9 +490,20 @@ class WeighFragment : Fragment() {
             .append(" · 최대 ").append(maxText)
             .append(" · 현재 ").append(curText)
             .append(" · 표본 ").append(st.count)
-        if (st.count > 0) sb.append(" · ").append(elapsedText(st.elapsedMs))
+        if (intervalMode.isScheduled) {
+            val remain = gateFor(intervalMode).msUntilNext(System.currentTimeMillis())
+            sb.append(" · 다음 기록까지 ").append(countdownText(remain))
+        } else if (st.count > 0) {
+            sb.append(" · ").append(elapsedText(st.elapsedMs))
+        }
         val text = sb.toString()
         if (tvGraphStats.text.toString() != text) tvGraphStats.text = text
+    }
+
+    /** 다음 기록까지 남은 시간 — 60초 미만은 "45초", 그 이상은 "9분 12초". */
+    private fun countdownText(ms: Long): String {
+        val totalSec = ((ms.coerceAtLeast(0L) + 999L) / 1000L).toInt()
+        return if (totalSec < 60) "${totalSec}초" else "${totalSec / 60}분 ${totalSec % 60}초"
     }
 
     private fun elapsedText(ms: Long): String {
@@ -564,5 +696,10 @@ class WeighFragment : Fragment() {
 
     private fun fmtWeight(v: Double): String {
         return weightFormat.format(v)
+    }
+
+    companion object {
+        /** 1분·10분 예약 기록에 쓸 마지막 유효 중량의 최대 나이 — 이보다 오래되면 끊긴 것으로 보고 기록하지 않는다. */
+        private const val STALE_VALID_WEIGHT_MS = 5_000L
     }
 }

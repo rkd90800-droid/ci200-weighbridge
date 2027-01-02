@@ -1,6 +1,10 @@
 package kr.jbscale.ci200weighbridge
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.ArrayDeque
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -10,6 +14,253 @@ import kotlin.math.pow
 
 /** 실시간 중량 그래프의 한 점 — 저울에서 읽은 중량(kg)과 그 시각(ms). 음수 중량도 그대로 기록한다. */
 data class WeightSample(val timestampMs: Long, val weight: Double)
+
+/** 그래프 X축 시간 표기 방식. */
+enum class TimeAxisMode { RELATIVE, CLOCK_HHMM, CLOCK_DATE_HHMM }
+
+/** 보기 구간 칩 하나 — 창 길이(ms)와 버튼 라벨. */
+data class GraphWindowPreset(val windowMs: Long, val label: String)
+
+/**
+ * 그래프 기록 주기 (v1.0.8).
+ *
+ *  - [REALTIME] 실시간 — 들어오는 유효 중량을 그대로(100ms 합침) 기록한다. 메모리 버퍼만 쓴다.
+ *  - [ONE_MIN] 1분 — 진입 직후 첫 유효 중량 1점, 그 뒤 60초마다 1점. SQLite(graph_samples)에 저장한다.
+ *  - [TEN_MIN] 10분 — 진입 직후 첫 유효 중량 1점, 그 뒤 600초마다 1점. SQLite(graph_samples)에 저장한다.
+ *
+ * LED 중량 표시·F31=4 폴링은 이 주기와 무관하게 그대로 실시간으로 갱신된다.
+ */
+enum class GraphInterval(
+    val key: String,
+    val label: String,
+    /** 자동 기록 간격(ms). REALTIME 은 0 (프레임마다 기록). */
+    val recordIntervalMs: Long,
+    /** 보기 구간 칩 3개 (왼쪽부터). */
+    val presets: List<GraphWindowPreset>,
+    /** 이 주기로 들어왔을 때의 기본 보기 구간. */
+    val defaultWindowMs: Long,
+    /** 이보다 오래 끊긴 두 표본 사이는 선을 잇지 않는다 — 정상 주기 간격보다 넉넉하게. */
+    val gapMs: Long,
+    /** 메모리 버퍼 최대 표본 수. */
+    val maxCapacity: Int,
+    /** 메모리 버퍼 최대 보관 시간(ms, 가장 새 표본 기준). */
+    val maxAgeMs: Long,
+    /** SQLite graph_samples 에 남기는 최대 기간(ms). 0 = DB 에 저장하지 않음. */
+    val retentionMs: Long,
+    /** SQLite graph_samples 에 남기는 최대 행 수. 0 = 저장하지 않음. */
+    val maxRows: Int,
+    /** 이 간격 안에 들어온 표본은 마지막 점의 값만 바꾼다. 예약 주기 모드는 0. */
+    val minSampleIntervalMs: Long
+) {
+    REALTIME(
+        key = "REALTIME",
+        label = "실시간",
+        recordIntervalMs = 0L,
+        presets = listOf(
+            GraphWindowPreset(30_000L, "30초"),
+            GraphWindowPreset(60_000L, "60초"),
+            GraphWindowPreset(300_000L, "5분")
+        ),
+        defaultWindowMs = 60_000L,
+        gapMs = 4_000L,
+        maxCapacity = WeightHistory.DEFAULT_CAPACITY,
+        maxAgeMs = WeightHistory.MAX_AGE_MS,
+        retentionMs = 0L,
+        maxRows = 0,
+        minSampleIntervalMs = WeightHistory.MIN_SAMPLE_INTERVAL_MS
+    ),
+    ONE_MIN(
+        key = "ONE_MIN",
+        label = "1분",
+        recordIntervalMs = 60_000L,
+        presets = listOf(
+            GraphWindowPreset(30 * 60_000L, "30분"),
+            GraphWindowPreset(60 * 60_000L, "1시간"),
+            GraphWindowPreset(6 * 3_600_000L, "6시간")
+        ),
+        defaultWindowMs = 60 * 60_000L,
+        gapMs = 150_000L,
+        maxCapacity = 1500,
+        maxAgeMs = 24 * 3_600_000L,
+        retentionMs = 24 * 3_600_000L,
+        maxRows = 1500,
+        minSampleIntervalMs = 0L
+    ),
+    TEN_MIN(
+        key = "TEN_MIN",
+        label = "10분",
+        recordIntervalMs = 600_000L,
+        presets = listOf(
+            GraphWindowPreset(6 * 3_600_000L, "6시간"),
+            GraphWindowPreset(24 * 3_600_000L, "24시간"),
+            GraphWindowPreset(7 * 24 * 3_600_000L, "7일")
+        ),
+        defaultWindowMs = 24 * 3_600_000L,
+        gapMs = 1_500_000L,
+        maxCapacity = 2100,
+        maxAgeMs = 14 * 24 * 3_600_000L,
+        retentionMs = 14 * 24 * 3_600_000L,
+        maxRows = 2100,
+        minSampleIntervalMs = 0L
+    );
+
+    /** 예약 기록 주기(1분·10분)인지 — true 면 SQLite 저장·게이트를 쓴다. */
+    val isScheduled: Boolean get() = recordIntervalMs > 0L
+
+    companion object {
+        /** 설정값(graph_interval_mode)을 읽는다. 모르는 값·빈 값이면 REALTIME. */
+        fun fromKey(key: String?): GraphInterval =
+            entries.firstOrNull { it.key.equals(key?.trim(), ignoreCase = true) } ?: REALTIME
+    }
+}
+
+/**
+ * 1분 · 10분 예약 기록 게이트 (순수 Kotlin — JVM 단위 테스트로 검증).
+ *
+ * - 처음(또는 [reset] 뒤) 표본은 즉시 기록한다.
+ * - 그 뒤 [intervalMs] 가 지나기 전에는 기록하지 않고, 경계(>= intervalMs)에 오면 기록한다.
+ * - 시계가 뒤로 간 경우(시간 변경 등)는 새 기준점으로 기록하고 다시 [intervalMs] 를 센다.
+ */
+class IntervalSampleGate(val intervalMs: Long) {
+    init {
+        require(intervalMs > 0L) { "intervalMs must be positive" }
+    }
+
+    private var lastRecordedMs: Long? = null
+
+    val hasAnchor: Boolean get() = lastRecordedMs != null
+
+    /** 다음 기록 예정 시각(ms). 기준점이 없으면 null. */
+    fun nextDueMs(): Long? = lastRecordedMs?.let { it + intervalMs }
+
+    /** 지금 표본을 기록해야 하면 true 를 돌려주고 기준점을 [nowMs] 로 옮긴다. */
+    fun shouldRecord(nowMs: Long): Boolean {
+        val last = lastRecordedMs
+        if (last == null || nowMs < last || nowMs - last >= intervalMs) {
+            lastRecordedMs = nowMs
+            return true
+        }
+        return false
+    }
+
+    /** 직전 기록 시각으로 기준점을 맞춘다(앱 시작 시 DB 마지막 표본 이어가기). */
+    fun seed(lastSampleMs: Long) {
+        lastRecordedMs = lastSampleMs
+    }
+
+    /** 기준점을 지운다 — 다음 [shouldRecord] 는 즉시 true. */
+    fun reset() {
+        lastRecordedMs = null
+    }
+
+    /** [nowMs] 기준 다음 기록까지 남은 시간(ms). 기준점이 없으면 0, 시계 역행 시 최대 [intervalMs]. */
+    fun msUntilNext(nowMs: Long): Long {
+        val due = nextDueMs() ?: return 0L
+        return (due - nowMs).coerceIn(0L, intervalMs)
+    }
+}
+
+/**
+ * 기록 주기별로 독립된 표본 버퍼 저장소 (순수 Kotlin — JVM 단위 테스트로 검증).
+ *
+ * 모드마다 자기 용량·보관 시간·합침 간격이 맞춰진 [WeightHistory] 를 하나씩 가진다.
+ * 한 모드를 비워도(초기화) 다른 모드의 표본은 그대로 남는다.
+ */
+class GraphSampleStore {
+    private val histories: Map<GraphInterval, WeightHistory> =
+        GraphInterval.entries.associateWith { mode ->
+            WeightHistory(
+                capacity = mode.maxCapacity,
+                maxAgeMs = mode.maxAgeMs,
+                minSampleIntervalMs = mode.minSampleIntervalMs
+            )
+        }
+
+    fun history(mode: GraphInterval): WeightHistory = histories.getValue(mode)
+
+    fun add(mode: GraphInterval, timestampMs: Long, weight: Double): Boolean =
+        histories.getValue(mode).add(timestampMs, weight)
+
+    /** 모드 버퍼를 [samples](오래된 순)로 바꾼다 — 앱 시작 시 SQLite 에서 불러온 표본 복원. */
+    fun replaceAll(mode: GraphInterval, samples: List<WeightSample>) {
+        histories.getValue(mode).replaceAll(samples)
+    }
+
+    fun clear(mode: GraphInterval) {
+        histories.getValue(mode).clear()
+    }
+
+    fun size(mode: GraphInterval): Int = histories.getValue(mode).size
+
+    fun last(mode: GraphInterval): WeightSample? = histories.getValue(mode).last()
+
+    fun visibleSamples(mode: GraphInterval, nowMs: Long, windowMs: Long): List<WeightSample> =
+        histories.getValue(mode).visibleSamples(nowMs, windowMs)
+
+    fun windowSamples(mode: GraphInterval, nowMs: Long, windowMs: Long): List<WeightSample> =
+        histories.getValue(mode).windowSamples(nowMs, windowMs)
+}
+
+/** 그래프 X축 눈금 라벨 계산 (순수 Kotlin — JVM 단위 테스트로 검증). */
+object GraphTimeAxis {
+    const val TICK_COUNT = 3
+    const val SEVEN_DAYS_MS = 7L * 24 * 3_600_000L
+    private val HHMM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.KOREA)
+    private val DATE_HHMM: DateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd HH:mm", Locale.KOREA)
+
+    /** 주기·창 길이에 맞는 X축 표기 방식. */
+    fun axisModeFor(interval: GraphInterval, windowMs: Long): TimeAxisMode = when (interval) {
+        GraphInterval.REALTIME -> TimeAxisMode.RELATIVE
+        GraphInterval.ONE_MIN -> TimeAxisMode.CLOCK_HHMM
+        GraphInterval.TEN_MIN ->
+            if (windowMs >= SEVEN_DAYS_MS) TimeAxisMode.CLOCK_DATE_HHMM else TimeAxisMode.CLOCK_HHMM
+    }
+
+    /** 왼쪽·가운데·오른쪽 눈금 시각(ms) — nowMs - windowMs 부터 nowMs 까지 같은 간격. */
+    fun tickTimes(nowMs: Long, windowMs: Long): List<Long> {
+        val steps = TICK_COUNT - 1
+        return (0 until TICK_COUNT).map { i -> nowMs - windowMs + windowMs * i / steps }
+    }
+
+    /** 시각 눈금 라벨. RELATIVE 는 시각 눈금이 없으므로 빈 문자열. */
+    fun formatTick(timeMs: Long, mode: TimeAxisMode, zone: ZoneId = ZoneId.systemDefault()): String {
+        val zdt = Instant.ofEpochMilli(timeMs).atZone(zone)
+        return when (mode) {
+            TimeAxisMode.CLOCK_HHMM -> zdt.format(HHMM)
+            TimeAxisMode.CLOCK_DATE_HHMM -> zdt.format(DATE_HHMM)
+            TimeAxisMode.RELATIVE -> ""
+        }
+    }
+
+    /** 실시간 모드의 상대 시간 라벨 — 예: "-60초", "-30초", "지금". */
+    fun relativeTickLabels(windowMs: Long): List<String> = listOf(
+        "-" + relativeDurationText(windowMs),
+        "-" + relativeDurationText(windowMs / 2),
+        "지금"
+    )
+
+    /** ms 를 "30초" · "60초" · "5분" · "2분 30초" 처럼 적는다 (2분 미만은 초로 적는다). */
+    fun relativeDurationText(ms: Long): String {
+        val totalSec = Math.round(ms / 1000.0).toInt().coerceAtLeast(0)
+        return when {
+            totalSec < 120 -> "${totalSec}초"
+            totalSec % 60 == 0 -> "${totalSec / 60}분"
+            else -> "${totalSec / 60}분 ${totalSec % 60}초"
+        }
+    }
+
+    /** 지금 주기·창 길이에서 X축 왼쪽·가운데·오른쪽에 찍을 라벨 3개. */
+    fun tickLabels(
+        interval: GraphInterval,
+        windowMs: Long,
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): List<String> {
+        val mode = axisModeFor(interval, windowMs)
+        if (mode == TimeAxisMode.RELATIVE) return relativeTickLabels(windowMs)
+        return tickTimes(nowMs, windowMs).map { formatTick(it, mode, zone) }
+    }
+}
 
 /**
  * 실시간 중량 표본을 담는 링 버퍼 (순수 Kotlin — JVM 단위 테스트로 검증).
@@ -60,6 +311,12 @@ class WeightHistory(
             buffer.removeFirst()
         }
         return true
+    }
+
+    /** 버퍼를 [samples](오래된 순)로 완전히 바꾼다 — SQLite 에서 복원할 때 사용. */
+    fun replaceAll(samples: List<WeightSample>) {
+        buffer.clear()
+        for (s in samples) add(s.timestampMs, s.weight)
     }
 
     /**

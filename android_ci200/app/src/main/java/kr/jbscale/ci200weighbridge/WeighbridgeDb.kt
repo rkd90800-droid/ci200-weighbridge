@@ -73,11 +73,12 @@ data class WeighInput(
 /**
  * 계근 SQLite 데이터베이스 (Android 내장 SQLiteOpenHelper).
  *
- * 테이블: weighings / vehicles / settings
+ * 테이블: weighings / vehicles / settings / graph_samples(v1.0.8)
  *  - 1차 계량 -> status WAITING
  *  - 2차 계량 -> status DONE, 실중량(|1차-2차| - 감량(kg)) 계산
  *  - 1회(단발) 계량 -> second_weight=0, single_shot=1, status DONE
  *  - 2차->1차 복귀(reopenToWaiting) -> WAITING
+ *  - graph_samples: 1분·10분 기록 주기의 그래프 표본만 저장(실시간 모드는 메모리만)
  */
 class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
 
@@ -148,6 +149,7 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_vehicle ON weighings(vehicle_no)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_first_time ON weighings(first_time)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_second_time ON weighings(second_time)")
+        ensureGraphSamplesTable(db)
         seedSettings(db)
     }
 
@@ -159,6 +161,29 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
         super.onOpen(db)
         migrateSettingsV2(db)
         ensureDeviceIdSetting(db)
+        ensureGraphSamplesTable(db)
+    }
+
+    /**
+     * v1.0.8: 1분·10분 기록 주기 표본 테이블을 만든다 (비파괴 마이그레이션).
+     * 기존 weighings · vehicles · settings 테이블은 건드리지 않고 CREATE TABLE IF NOT EXISTS 만 한다.
+     */
+    private fun ensureGraphSamplesTable(db: SQLiteDatabase) {
+        try {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS graph_samples (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "interval_mode TEXT NOT NULL, " +
+                    "ts_ms INTEGER NOT NULL, " +
+                    "weight REAL NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_graph_samples_mode_ts " +
+                    "ON graph_samples(interval_mode, ts_ms)"
+            )
+        } catch (e: Exception) {
+            // 그래프 표본 테이블 생성 실패가 앱 실행을 막지 않는다
+        }
     }
 
     /** v1.0.3: 원격 영점 명령에 쓰는 CI-200 Device ID(F26) 설정이 없으면 기본값 "00" 을 넣는다. */
@@ -285,6 +310,78 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
     fun getBool(key: String, default: Boolean = false): Boolean {
         val v = (getSetting(key) ?: return default).trim().lowercase()
         return v == "1" || v == "true" || v == "yes" || v == "on" || v == "y"
+    }
+
+    // ------------------------------------------------------------------
+    // 그래프 표본 (graph_samples) — 1분·10분 기록 주기만 저장 (v1.0.8)
+    // ------------------------------------------------------------------
+    /** 표본 하나를 저장한다. 실시간(REALTIME)은 메모리만 쓰므로 여기 넣지 않는다. */
+    @Synchronized
+    fun insertGraphSample(mode: String, tsMs: Long, weight: Double) {
+        if (!weight.isFinite()) return
+        val cv = ContentValues()
+        cv.put("interval_mode", mode)
+        cv.put("ts_ms", tsMs)
+        cv.put("weight", weight)
+        writableDatabase.insert("graph_samples", null, cv)
+    }
+
+    /** 한 주기의 저장된 표본을 오래된 순으로 읽는다 (앱 시작·주기 전환 시 추세 복원). */
+    @Synchronized
+    fun loadGraphSamples(mode: String): List<WeightSample> {
+        val out = ArrayList<WeightSample>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT ts_ms, weight FROM graph_samples WHERE interval_mode=? ORDER BY ts_ms ASC, id ASC",
+                arrayOf(mode)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val ts = c.getLong(0)
+                    val w = c.getDouble(1)
+                    if (w.isFinite()) out.add(WeightSample(ts, w))
+                }
+            }
+        } catch (e: Exception) {
+            // 읽기 실패는 빈 추세로 처리한다
+        }
+        return out
+    }
+
+    /** 한 주기의 저장 표본을 모두 지운다 (초기화 버튼 — 지금 고른 주기만). */
+    @Synchronized
+    fun deleteGraphSamples(mode: String): Int {
+        return try {
+            writableDatabase.delete("graph_samples", "interval_mode=?", arrayOf(mode))
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    /**
+     * 오래된 표본을 정리한다 — [retentionMs] 보다 오래된 행과 최신 [maxRows] 개를 넘는 행을 지운다.
+     * 값이 0 이하인 기준은 적용하지 않는다.
+     */
+    @Synchronized
+    fun pruneGraphSamples(mode: String, retentionMs: Long, maxRows: Int, nowMs: Long = System.currentTimeMillis()) {
+        val db = writableDatabase
+        try {
+            if (retentionMs > 0L) {
+                db.delete(
+                    "graph_samples",
+                    "interval_mode=? AND ts_ms<?",
+                    arrayOf(mode, (nowMs - retentionMs).toString())
+                )
+            }
+            if (maxRows > 0) {
+                db.execSQL(
+                    "DELETE FROM graph_samples WHERE interval_mode=? AND id NOT IN (" +
+                        "SELECT id FROM graph_samples WHERE interval_mode=? ORDER BY ts_ms DESC, id DESC LIMIT ?)",
+                    arrayOf(mode, mode, maxRows)
+                )
+            }
+        } catch (e: Exception) {
+            // 정리 실패가 기록을 막지 않는다
+        }
     }
 
     // ------------------------------------------------------------------
@@ -717,6 +814,10 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
         // v1.0.5: CI-600 접점 설정(S1/S2) 마지막 입력값 — 앱을 꺼도 남는다
         const val SETTING_SP1_VALUE = "sp1_value"
         const val SETTING_SP2_VALUE = "sp2_value"
+
+        // v1.0.8: 그래프 기록 주기 — REALTIME / ONE_MIN / TEN_MIN
+        const val SETTING_GRAPH_INTERVAL = "graph_interval_mode"
+        const val DEFAULT_GRAPH_INTERVAL = "REALTIME"
         const val DEFAULT_POLL_INTERVAL_MS = 300L
         const val MIN_POLL_INTERVAL_MS = 150L
         const val MAX_POLL_INTERVAL_MS = 2000L
@@ -745,6 +846,8 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
             // CI-600 1·2차 접점 설정(S1/S2) 마지막 입력값 (예: "1500" / "3000", 빈 값이면 미입력)
             SETTING_SP1_VALUE to "",
             SETTING_SP2_VALUE to "",
+            // 그래프 기록 주기: 실시간(기본) / 1분 / 10분 — 그래프 표본 기록에만 적용, LED 중량은 항상 실시간
+            SETTING_GRAPH_INTERVAL to DEFAULT_GRAPH_INTERVAL,
             // 소수점 자리수: AUTO(연결된 CI-200 표시를 그대로 따라감) / 0 / 1 / 2 / 3
             "decimal_places" to "AUTO",
             // 마지막으로 수신한 CI-200 프레임의 무게 필드에서 감지한 소수 자리수 (AUTO 의 기준값)
