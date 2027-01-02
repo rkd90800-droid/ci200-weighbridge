@@ -30,6 +30,7 @@ class DoneFragment : Fragment() {
 
     private var showPrice = false
     private var currentList: List<Weighing> = emptyList()
+    private var weightFormat = WeightFormatConfig()
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -69,7 +70,9 @@ class DoneFragment : Fragment() {
     fun reload() {
         if (!isAdded || view == null || !::db.isInitialized) return
         showPrice = db.getBool("show_price", false)
+        weightFormat = WeightFormatConfig.from(db.getSettings())
         adapter.showPrice = showPrice
+        adapter.weightFormat = weightFormat
         val kw = etSearch.text.toString().trim()
         val list = db.searchDone(kw)
         currentList = list
@@ -83,7 +86,7 @@ class DoneFragment : Fragment() {
             totalNet += r.netWeight
             totalAmount += r.amount
         }
-        var summary = "완료 ${list.size}건 · 총 실중량 ${fmtKg(totalNet)} kg"
+        var summary = "완료 ${list.size}건 · 총 실중량 ${weightFormat.format(totalNet)} kg"
         if (showPrice) summary += " · 총 금액 ${fmtWon(totalAmount.toDouble())} 원"
         tvDoneSummary.text = summary
     }
@@ -158,7 +161,7 @@ class DoneFragment : Fragment() {
         }
         try {
             val ctx = requireContext()
-            val file = CsvExporter.exportCsv(ctx, currentList, showPrice)
+            val file = CsvExporter.exportCsv(ctx, currentList, showPrice, weightFormat)
             CsvExporter.shareCsv(ctx, file)
         } catch (e: Exception) {
             toast("CSV 생성 오류: ${e.message}")
@@ -168,10 +171,6 @@ class DoneFragment : Fragment() {
     private fun toast(message: String) {
         val ctx = context ?: return
         Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun fmtKg(v: Double): String {
-        return DecimalFormat("#,##0.###", DecimalFormatSymbols(Locale.US)).format(v)
     }
 
     private fun fmtWon(v: Double): String {

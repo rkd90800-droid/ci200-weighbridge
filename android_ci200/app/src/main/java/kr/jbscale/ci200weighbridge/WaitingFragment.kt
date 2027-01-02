@@ -47,6 +47,7 @@ class WaitingFragment : Fragment() {
 
     fun reload() {
         if (!isAdded || view == null || !::db.isInitialized) return
+        adapter.weightFormat = WeightFormatConfig.from(db.getSettings())
         val items = db.getWaiting()
         adapter.setItems(items)
         tvWaitingCount.text = "대기 ${items.size}대"

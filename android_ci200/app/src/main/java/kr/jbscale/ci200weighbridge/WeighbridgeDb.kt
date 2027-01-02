@@ -707,6 +707,10 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
             "tcp_host" to "10.11.105.123",
             "tcp_port" to "5051",
             "allow_unstable" to "1",
+            // 소수점 자리수: AUTO(연결된 CI-200 표시를 그대로 따라감) / 0 / 1 / 2 / 3
+            "decimal_places" to "AUTO",
+            // 마지막으로 수신한 CI-200 프레임의 무게 필드에서 감지한 소수 자리수 (AUTO 의 기준값)
+            "detected_decimals" to "0",
             "vehicle_popup_enabled" to "1",
             "show_price" to "0",
             "auto_print" to "1",

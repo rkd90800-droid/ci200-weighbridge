@@ -274,6 +274,96 @@ class Ci200ParserTest {
         assertEquals(0, buffer.errorCount)
     }
 
+    // ------------------------------------------------------------------
+    // 소수점 자리수 설정 (v1.0.2)
+    // ------------------------------------------------------------------
+    /** 무게 필드(9..16, 8바이트 ASCII)에 주어진 원문을 그대로 넣은 실제 22바이트 프레임을 만든다. */
+    private fun frameWithWeightText(weightField: String): Ci200Frame {
+        assertEquals(8, weightField.length)
+        val raw = ("ST,GS," + '\u0000' + '\u00C4' + "," + weightField + " kg\r\n").toByteArray(Charsets.ISO_8859_1)
+        assertEquals(22, raw.size)
+        return Ci200Protocol.parseFrame(raw)
+    }
+
+    @Test
+    fun decimalPlacesParsedFromRawWeightField() {
+        // 실제 CI-200A 표시(-1.62 kg) 와 캡처 프레임(0.24 kg) 형태
+        assertEquals(2, frameWithWeightText("    0.24").decimalPlaces)
+        assertEquals(2, frameWithWeightText("   -1.62").decimalPlaces)
+        assertEquals(0, frameWithWeightText("   12450").decimalPlaces)
+        assertEquals(1, frameWithWeightText("   123.5").decimalPlaces)
+        assertEquals(1, frameWithWeightText("     0.0").decimalPlaces)
+        assertEquals(3, frameWithWeightText("   0.005").decimalPlaces)
+        assertEquals(0, frameWithWeightText("      -0").decimalPlaces)
+        // 과부하(OL) 프레임은 소수 0
+        val ol = Ci200Protocol.parseFrame(Ci200Protocol.encodeFrame(null, "OL", "GS", 0, "kg"))
+        assertEquals(0, ol.decimalPlaces)
+    }
+
+    @Test
+    fun decimalPlacesFollowsEncodedFrameWeight() {
+        assertEquals(
+            2,
+            Ci200Protocol.parseFrame(Ci200Protocol.encodeFrame(BigDecimal("0.24"), "ST", "GS")).decimalPlaces
+        )
+        assertEquals(
+            2,
+            Ci200Protocol.parseFrame(Ci200Protocol.encodeFrame(BigDecimal("-1.62"), "ST", "GS")).decimalPlaces
+        )
+        assertEquals(
+            0,
+            Ci200Protocol.parseFrame(Ci200Protocol.encodeFrame(BigDecimal("12450"), "ST", "GS")).decimalPlaces
+        )
+        assertEquals(
+            1,
+            Ci200Protocol.parseFrame(Ci200Protocol.encodeFrame(BigDecimal("123.5"), "ST", "GS")).decimalPlaces
+        )
+    }
+
+    @Test
+    fun formatWeightHonorsDecimalSetting() {
+        // AUTO: 저울에서 감지한 자리수(fallbackDecimals) 를 따른다
+        assertEquals("12,450", WeightFormat.formatWeight(12450.0, "AUTO", 0))
+        assertEquals("-1.62", WeightFormat.formatWeight(-1.62, "AUTO", 2))
+        assertEquals("-1.6", WeightFormat.formatWeight(-1.62, "AUTO", 1))
+        assertEquals("12,450.00", WeightFormat.formatWeight(12450.0, "auto", 2)) // 대소문자 무관
+        // 고정 자리수
+        assertEquals("-2", WeightFormat.formatWeight(-1.62, "0"))
+        assertEquals("-1.6", WeightFormat.formatWeight(-1.62, "1"))
+        assertEquals("-1.62", WeightFormat.formatWeight(-1.62, "2"))
+        assertEquals("-1.620", WeightFormat.formatWeight(-1.62, "3"))
+        assertEquals("12,450", WeightFormat.formatWeight(12450.0, "0"))
+        assertEquals("1,234.57", WeightFormat.formatWeight(1234.567, "2"))
+        assertEquals("1,234.570", WeightFormat.formatWeight(1234.57, "3"))
+        assertEquals("0.00", WeightFormat.formatWeight(0.0, "2"))
+        // -0.001 은 2자리 반올림에서 "-0.00" 이 아니라 "0.00"
+        assertEquals("0.00", WeightFormat.formatWeight(-0.001, "2"))
+        // 잘못된 설정값이나 빈 값은 AUTO(감지값)로 되돌아간다
+        assertEquals("-1.62", WeightFormat.formatWeight(-1.62, "abc", 2))
+        assertEquals("-1.62", WeightFormat.formatWeight(-1.62, null, 2))
+        // 해석 규칙
+        assertEquals(2, WeightFormat.resolveDecimals("AUTO", 2))
+        assertEquals(0, WeightFormat.resolveDecimals("AUTO", 0))
+        assertEquals(3, WeightFormat.resolveDecimals("3", 1))
+        assertEquals(2, WeightFormat.resolveDecimals(null, 2))
+        // 설정 스냅샷
+        val cfg = WeightFormatConfig.from(mapOf("decimal_places" to "AUTO", "detected_decimals" to "2"))
+        assertEquals("-1.62", cfg.format(-1.62))
+        assertEquals("12450.00", cfg.formatPlain(12450.0))
+        val fixedCfg = WeightFormatConfig.from(mapOf("decimal_places" to "0", "detected_decimals" to "2"))
+        assertEquals("12,450", fixedCfg.format(12450.0))
+    }
+
+    @Test
+    fun formatPlainForCsvUsesDecimalSetting() {
+        assertEquals("12450", WeightFormat.formatPlain(12450.0, "AUTO", 0))
+        assertEquals("12450.00", WeightFormat.formatPlain(12450.0, "AUTO", 2))
+        assertEquals("-1.62", WeightFormat.formatPlain(-1.62, "2"))
+        assertEquals("-1.6", WeightFormat.formatPlain(-1.62, "1"))
+        assertEquals("-2", WeightFormat.formatPlain(-1.62, "0"))
+        assertEquals("0.00", WeightFormat.formatPlain(-0.001, "2"))
+    }
+
     private fun waitFor(timeoutMs: Long, cond: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {

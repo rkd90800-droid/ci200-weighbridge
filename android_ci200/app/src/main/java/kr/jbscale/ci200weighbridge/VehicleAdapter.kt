@@ -6,14 +6,12 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
-import java.text.DecimalFormat
-import java.text.DecimalFormatSymbols
-import java.util.Locale
 
 class VehicleAdapter : RecyclerView.Adapter<VehicleAdapter.VH>() {
 
     var onEdit: ((Vehicle) -> Unit)? = null
     var onDelete: ((Vehicle) -> Unit)? = null
+    var weightFormat: WeightFormatConfig = WeightFormatConfig()
 
     private val items = ArrayList<Vehicle>()
 
@@ -45,14 +43,10 @@ class VehicleAdapter : RecyclerView.Adapter<VehicleAdapter.VH>() {
         if (v.itemName.isNotEmpty()) parts.add(v.itemName)
         if (v.customer.isNotEmpty()) parts.add(v.customer)
         if (v.driver.isNotEmpty()) parts.add(v.driver)
-        if (v.tareWeight > 0.0) parts.add("공차 " + fmtKg(v.tareWeight) + " kg")
+        if (v.tareWeight > 0.0) parts.add("공차 " + weightFormat.format(v.tareWeight) + " kg")
         if (v.passengers > 0) parts.add("승원 " + v.passengers)
         holder.tvInfo.text = if (parts.isEmpty()) "-" else parts.joinToString(" · ")
         holder.btnEdit.setOnClickListener { onEdit?.invoke(v) }
         holder.btnDelete.setOnClickListener { onDelete?.invoke(v) }
-    }
-
-    private fun fmtKg(value: Double): String {
-        return DecimalFormat("#,##0.###", DecimalFormatSymbols(Locale.US)).format(value)
     }
 }

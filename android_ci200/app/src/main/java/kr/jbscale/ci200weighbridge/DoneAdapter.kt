@@ -15,6 +15,7 @@ class DoneAdapter : RecyclerView.Adapter<DoneAdapter.VH>() {
 
     var onClick: ((Weighing) -> Unit)? = null
     var showPrice: Boolean = false
+    var weightFormat: WeightFormatConfig = WeightFormatConfig()
 
     private val items = ArrayList<Weighing>()
 
@@ -56,12 +57,12 @@ class DoneAdapter : RecyclerView.Adapter<DoneAdapter.VH>() {
         }
 
         if (rec.singleShot) {
-            holder.tvRoute.text = "1회 계량  ${fmtKg(rec.firstWeight)} kg"
+            holder.tvRoute.text = "1회 계량  ${weightFormat.format(rec.firstWeight)} kg"
         } else {
-            holder.tvRoute.text = "1차 ${fmtKg(rec.firstWeight)} → 2차 ${fmtKg(rec.secondWeight)} kg"
+            holder.tvRoute.text = "1차 ${weightFormat.format(rec.firstWeight)} → 2차 ${weightFormat.format(rec.secondWeight)} kg"
         }
 
-        var netText = "실중량 ${fmtKg(rec.netWeight)} kg   감량 ${fmtKg(rec.lossKg)} kg"
+        var netText = "실중량 ${weightFormat.format(rec.netWeight)} kg   감량 ${weightFormat.format(rec.lossKg)} kg"
         if (rec.unstableFlag) netText += "  (불안정)"
         holder.tvNet.text = netText
 
@@ -90,10 +91,6 @@ class DoneAdapter : RecyclerView.Adapter<DoneAdapter.VH>() {
         bg.setColor(bgColor)
         view.background = bg
         view.setTextColor(textColor)
-    }
-
-    private fun fmtKg(v: Double): String {
-        return DecimalFormat("#,##0.###", DecimalFormatSymbols(Locale.US)).format(v)
     }
 
     private fun fmtWon(v: Double): String {

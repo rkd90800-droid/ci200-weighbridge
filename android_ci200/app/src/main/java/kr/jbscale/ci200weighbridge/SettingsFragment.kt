@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.RadioGroup
@@ -18,8 +19,6 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import java.text.DecimalFormat
-import java.text.DecimalFormatSymbols
 import java.util.Locale
 
 class SettingsFragment : Fragment() {
@@ -47,6 +46,8 @@ class SettingsFragment : Fragment() {
     private lateinit var swPopup: SwitchCompat
     private lateinit var swPrice: SwitchCompat
     private lateinit var swAutoPrint: SwitchCompat
+    private lateinit var spDecimalPlaces: Spinner
+    private lateinit var tvDecimalHint: TextView
     private lateinit var etCompanyName: EditText
     private lateinit var etCompanyPhone: EditText
     private lateinit var etCompanyFax: EditText
@@ -57,6 +58,16 @@ class SettingsFragment : Fragment() {
     private lateinit var tvVehicleCount: TextView
 
     private var loading = false
+    private var decimalPosition = 0
+
+    private val decimalLabels = listOf(
+        "자동(저울 맞춤)",
+        "0자리 (1,234)",
+        "1자리 (1,234.5)",
+        "2자리 (1,234.56)",
+        "3자리 (1,234.567)"
+    )
+    private val decimalValues = listOf(WeightFormat.AUTO, "0", "1", "2", "3")
 
     private val stateListener: (String) -> Unit = { state -> updateConnStatus(state) }
     private val monitorListener: () -> Unit = { renderMonitor(false) }
@@ -74,6 +85,7 @@ class SettingsFragment : Fragment() {
         val act = requireActivity() as MainActivity
         db = act.db
         bindViews(view)
+        setupDecimalSpinner()
         loadSettings()
         setupListeners()
         act.addStateListener(stateListener)
@@ -96,6 +108,7 @@ class SettingsFragment : Fragment() {
         refreshMyIp()
         updateConnStatus(act?.sourceState ?: "disconnected")
         refreshVehicleCount()
+        refreshDecimalHint()
         renderMonitor(true)
     }
 
@@ -122,6 +135,8 @@ class SettingsFragment : Fragment() {
         swPopup = view.findViewById(R.id.swPopup)
         swPrice = view.findViewById(R.id.swPrice)
         swAutoPrint = view.findViewById(R.id.swAutoPrint)
+        spDecimalPlaces = view.findViewById(R.id.spDecimalPlaces)
+        tvDecimalHint = view.findViewById(R.id.tvDecimalHint)
         etCompanyName = view.findViewById(R.id.etCompanyName)
         etCompanyPhone = view.findViewById(R.id.etCompanyPhone)
         etCompanyFax = view.findViewById(R.id.etCompanyFax)
@@ -151,9 +166,41 @@ class SettingsFragment : Fragment() {
         etCompanyFax.setText(s["company_fax"] ?: "")
         etCompanyAddr.setText(s["company_addr"] ?: "")
         etTicketPrefix.setText(s["ticket_prefix"] ?: "W")
+        val dp = (s[WeightFormat.SETTING_KEY] ?: WeightFormat.AUTO).trim().uppercase(Locale.US)
+        decimalPosition = decimalValues.indexOf(dp).let { if (it >= 0) it else 0 }
+        spDecimalPlaces.setSelection(decimalPosition, false)
         loading = false
         updateModeVisibility()
         refreshMyIp()
+        refreshDecimalHint()
+    }
+
+    /** 소수점 자리수 스피너: 바꾸는 즉시 DB 에 저장해 계량 화면에 바로 반영되게 한다. */
+    private fun setupDecimalSpinner() {
+        loading = true
+        val adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_item, decimalLabels)
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spDecimalPlaces.adapter = adapter
+        spDecimalPlaces.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (loading) return
+                if (position == decimalPosition) return
+                decimalPosition = position
+                val value = decimalValues.getOrElse(position) { WeightFormat.AUTO }
+                db.setSetting(WeightFormat.SETTING_KEY, value)
+                refreshDecimalHint()
+                toast("소수점 자리수: ${decimalLabels.getOrElse(position) { decimalLabels[0] }}")
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+    }
+
+    private fun refreshDecimalHint() {
+        if (!isAdded || !::tvDecimalHint.isInitialized || !::db.isInitialized) return
+        val detected = (db.getSetting(WeightFormat.DETECTED_KEY) ?: "0").trim().toIntOrNull()
+            ?.coerceIn(0, WeightFormat.MAX_DECIMALS) ?: 0
+        tvDecimalHint.text = "자동(저울 맞춤)은 연결된 CI-200 표시의 소수 자리수를 그대로 따라갑니다. (현재 감지 ${detected}자리)"
     }
 
     private fun setupListeners() {
@@ -253,6 +300,7 @@ class SettingsFragment : Fragment() {
         values["vehicle_popup_enabled"] = if (swPopup.isChecked) "1" else "0"
         values["show_price"] = if (swPrice.isChecked) "1" else "0"
         values["auto_print"] = if (swAutoPrint.isChecked) "1" else "0"
+        values[WeightFormat.SETTING_KEY] = decimalValues.getOrElse(spDecimalPlaces.selectedItemPosition) { WeightFormat.AUTO }
         values["company_name"] = etCompanyName.text.toString().trim()
         values["company_phone"] = etCompanyPhone.text.toString().trim()
         values["company_fax"] = etCompanyFax.text.toString().trim()
@@ -365,6 +413,7 @@ class SettingsFragment : Fragment() {
         val tvNoVehicles = view.findViewById<TextView>(R.id.tvNoVehicles)
         val btnNew = view.findViewById<MaterialButton>(R.id.btnNewVehicle)
         val adapter = VehicleAdapter()
+        adapter.weightFormat = WeightFormatConfig.from(db.getSettings())
         rv.layoutManager = LinearLayoutManager(ctx)
         rv.adapter = adapter
 
@@ -402,6 +451,7 @@ class SettingsFragment : Fragment() {
         val etPassengers = view.findViewById<EditText>(R.id.etVPassengers)
         val spDirection = view.findViewById<Spinner>(R.id.spVDirection)
         val etMemo = view.findViewById<EditText>(R.id.etVMemo)
+        val weightFormat = WeightFormatConfig.from(db.getSettings())
 
         val dirAdapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_item, listOf("입고", "출고"))
         dirAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
@@ -414,7 +464,7 @@ class SettingsFragment : Fragment() {
             etCustomer.setText(existing.customer)
             etDriver.setText(existing.driver)
             etManager.setText(existing.manager)
-            etTare.setText(if (existing.tareWeight > 0.0) fmtNum(existing.tareWeight) else "")
+            etTare.setText(if (existing.tareWeight > 0.0) weightFormat.format(existing.tareWeight) else "")
             etPassengers.setText(if (existing.passengers > 0) existing.passengers.toString() else "")
             spDirection.setSelection(if (existing.direction == "출고") 1 else 0)
             etMemo.setText(existing.memo)
@@ -443,7 +493,7 @@ class SettingsFragment : Fragment() {
                     itemName = etItem.text.toString().trim(),
                     driver = etDriver.text.toString().trim(),
                     manager = etManager.text.toString().trim(),
-                    tareWeight = etTare.text.toString().trim().toDoubleOrNull() ?: 0.0,
+                    tareWeight = etTare.text.toString().trim().replace(",", "").replace(" ", "").toDoubleOrNull() ?: 0.0,
                     passengers = etPassengers.text.toString().trim().toIntOrNull() ?: 0,
                     direction = dir,
                     memo = etMemo.text.toString().trim()
@@ -481,10 +531,6 @@ class SettingsFragment : Fragment() {
     private fun toast(message: String) {
         val ctx = context ?: return
         Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun fmtNum(v: Double): String {
-        return DecimalFormat("#,##0.###", DecimalFormatSymbols(Locale.US)).format(v)
     }
 
     companion object {

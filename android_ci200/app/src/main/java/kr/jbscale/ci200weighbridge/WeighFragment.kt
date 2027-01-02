@@ -74,6 +74,7 @@ class WeighFragment : Fragment() {
     private var updating = false
     private var showPriceCached = false
     private var allowUnstableCached = true
+    private var weightFormat = WeightFormatConfig()
 
     private val clockFormat = SimpleDateFormat("MM-dd HH:mm:ss", Locale.KOREA)
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -315,8 +316,10 @@ class WeighFragment : Fragment() {
 
     private fun applySettingsVisibility() {
         if (!isAdded || !::db.isInitialized) return
+        val settings = db.getSettings()
         showPriceCached = db.getBool("show_price", false)
         allowUnstableCached = db.getBool("allow_unstable", true)
+        weightFormat = WeightFormatConfig.from(settings)
         rowPrice.visibility = if (showPriceCached) View.VISIBLE else View.GONE
     }
 
@@ -387,7 +390,7 @@ class WeighFragment : Fragment() {
         val lossKg = parseNum(etLossKg.text) ?: 0.0
         val net: Double? = if (w1 == null) null else WeighMath.calcNet(w1, w2 ?: 0.0, 0.0, lossKg).netWeight
         updating = true
-        etNet.setText(if (net == null) "" else fmtNet(net))
+        etNet.setText(if (net == null) "" else fmtWeight(net))
         if (showPriceCached) {
             val price = parseNum(etUnitPrice.text) ?: 0.0
             val amount = if (net == null) 0L else WeighMath.calcAmount(net, "kg", "kg", price)
@@ -406,6 +409,10 @@ class WeighFragment : Fragment() {
         tvSourceBadge.text = if (act.isSimMode) "SIM" else "Wi-Fi"
 
         val connected = state == "sim" || state == "connected"
+        // AUTO 설정이면 지금 들어오는 저울 프레임의 소수 자리수를 바로 따라간다.
+        if (connected && frame != null && frame.decimalPlaces != weightFormat.detectedDecimals) {
+            weightFormat = weightFormat.copy(detectedDecimals = frame.decimalPlaces)
+        }
         if (frame == null || !connected) {
             tvWeight.text = if (frame != null && frame.isOverload) "--------" else "----"
             tvUnit.text = "kg"
@@ -625,7 +632,7 @@ class WeighFragment : Fragment() {
                 }
                 try {
                     val updated = db.completeSecond(rec.id, buildInput(weight, unstable), weight)
-                    toast("계량 완료 — 실중량 ${fmtNet(updated.netWeight)} kg" + if (unstable) " (불안정 중량으로 저장됨)" else "")
+                    toast("계량 완료 — 실중량 ${fmtWeight(updated.netWeight)} kg" + if (unstable) " (불안정 중량으로 저장됨)" else "")
                     afterCompleted(updated, act)
                 } catch (e: Exception) {
                     toast("저장 오류: ${e.message}")
@@ -640,7 +647,7 @@ class WeighFragment : Fragment() {
                     } else {
                         db.saveSingle(input)
                     }
-                    toast("계량 완료(1회) — 실중량 ${fmtNet(saved.netWeight)} kg" + if (unstable) " (불안정 중량으로 저장됨)" else "")
+                    toast("계량 완료(1회) — 실중량 ${fmtWeight(saved.netWeight)} kg" + if (unstable) " (불안정 중량으로 저장됨)" else "")
                     afterCompleted(saved, act)
                 } catch (e: Exception) {
                     toast("저장 오류: ${e.message}")
@@ -656,7 +663,7 @@ class WeighFragment : Fragment() {
         if (db.getBool("auto_print", true)) {
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle("계량 완료 — ${rec.ticketNo}")
-                .setMessage("${rec.vehicleNo} · 실중량 ${fmtNet(rec.netWeight)} kg\n계량증명서를 공유하거나 인쇄할까요?")
+                .setMessage("${rec.vehicleNo} · 실중량 ${fmtWeight(rec.netWeight)} kg\n계량증명서를 공유하거나 인쇄할까요?")
                 .setPositiveButton("PDF 공유") { dialog, _ ->
                     dialog.dismiss()
                     shareSlip(rec)
@@ -683,9 +690,9 @@ class WeighFragment : Fragment() {
         etDriver.setText(rec.driver)
         etManager.setText(rec.manager)
         etPassengers.setText(if (rec.passengers > 0) rec.passengers.toString() else "")
-        etLossKg.setText(if (rec.lossKg > 0.0) fmtNet(rec.lossKg) else "")
+        etLossKg.setText(if (rec.lossKg > 0.0) fmtWeight(rec.lossKg) else "")
         etNote.setText(rec.memo)
-        etUnitPrice.setText(if (showPriceCached && rec.unitPrice > 0.0) fmtNet(rec.unitPrice) else "")
+        etUnitPrice.setText(if (showPriceCached && rec.unitPrice > 0.0) fmtPrice(rec.unitPrice) else "")
         setDirection(rec.direction)
         etWeight1.setText(fmtWeight(rec.firstWeight))
         etWeight2.setText("")
@@ -729,10 +736,10 @@ class WeighFragment : Fragment() {
     }
 
     private fun fmtWeight(v: Double): String {
-        return DecimalFormat("#,##0.#", DecimalFormatSymbols(Locale.US)).format(v)
+        return weightFormat.format(v)
     }
 
-    private fun fmtNet(v: Double): String {
+    private fun fmtPrice(v: Double): String {
         return DecimalFormat("#,##0.###", DecimalFormatSymbols(Locale.US)).format(v)
     }
 

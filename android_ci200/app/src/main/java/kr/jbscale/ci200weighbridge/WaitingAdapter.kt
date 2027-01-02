@@ -6,15 +6,13 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
-import java.text.DecimalFormat
-import java.text.DecimalFormatSymbols
-import java.util.Locale
 
 class WaitingAdapter : RecyclerView.Adapter<WaitingAdapter.VH>() {
 
     var onSecond: ((Weighing) -> Unit)? = null
     var onDelete: ((Weighing) -> Unit)? = null
     var onRowClick: ((Weighing) -> Unit)? = null
+    var weightFormat: WeightFormatConfig = WeightFormatConfig()
 
     private val items = ArrayList<Weighing>()
 
@@ -47,13 +45,9 @@ class WaitingAdapter : RecyclerView.Adapter<WaitingAdapter.VH>() {
         if (rec.customer.isNotEmpty()) parts.add(rec.customer)
         holder.tvDesc.text = if (parts.isEmpty()) "-" else parts.joinToString(" · ")
         val time = rec.firstTime.take(16)
-        holder.tvDetail.text = "1차 ${fmtKg(rec.firstWeight)} kg · $time · 승원 ${rec.passengers}"
+        holder.tvDetail.text = "1차 ${weightFormat.format(rec.firstWeight)} kg · $time · 승원 ${rec.passengers}"
         holder.btnSecond.setOnClickListener { onSecond?.invoke(rec) }
         holder.btnDelete.setOnClickListener { onDelete?.invoke(rec) }
         holder.itemView.setOnClickListener { onRowClick?.invoke(rec) }
-    }
-
-    private fun fmtKg(v: Double): String {
-        return DecimalFormat("#,##0.###", DecimalFormatSymbols(Locale.US)).format(v)
     }
 }

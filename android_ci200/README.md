@@ -5,7 +5,7 @@ PC 없이 **안드로이드 폰에서 바로** CAS CI-200 계근대 인디케이
 Windows 용 `ci200_weighbridge`(계량 관리 V8.0)와 같은 DB 스키마·계산·화면 구성을 따릅니다.
 
 - 패키지 ID: `kr.jbscale.ci200weighbridge`
-- 앱 이름: `계량 관리 V8.0` / 버전 `1.0.1` (versionCode 2)
+- 앱 이름: `계량 관리 V8.0` / 버전 `1.0.2` (versionCode 3)
 - 최소 사양: Android 8.0(API 26) 이상, targetSdk 34
 - 사용 권한: `INTERNET`, `ACCESS_NETWORK_STATE` (로컬 Wi-Fi TCP 소켓만 사용)
 
@@ -25,6 +25,7 @@ android_ci200/
       │   ├─ NetworkUtils.kt        폰의 현재 Wi-Fi IPv4 주소 읽기 (NetEye Target IP 입력용)
       │   ├─ Ci200Simulator.kt     저울 없이 시험하는 내장 시뮬레이터 (0→상승 US→안정 ST→하강)
       │   ├─ WeighMath.kt          실중량·감량(kg/%)·금액 계산 (순수 Kotlin)
+      │   ├─ WeightFormat.kt       소수점 자리수 설정(decimal_places) 공통 중량 표시 형식 (화면·증명서·CSV)
       │   ├─ WeighbridgeDb.kt      SQLiteOpenHelper — weighings / vehicles / settings
       │   ├─ SlipPdfGenerator.kt   A4 가로 3연식 계량증명서 PDF + 공유/인쇄
       │   ├─ CsvExporter.kt        완료 내역 CSV(UTF-8 BOM) 공유
@@ -35,7 +36,7 @@ android_ci200/
       │   ├─ SettingsFragment.kt   설정 탭 (TCP 서버/클라이언트·내 폰 IP·수신 모니터·옵션·회사정보·차량등록 관리)
       │   ├─ WaitingAdapter.kt / DoneAdapter.kt / VehicleAdapter.kt
       ├─ main/res/                 layout · values · drawable · menu · xml(file_paths) · mipmap(adaptive icon)
-      └─ test/java/.../Ci200ParserTest.kt   20개 단위 테스트
+      └─ test/java/.../Ci200ParserTest.kt   24개 단위 테스트
 ```
 
 ## 2. 화면 사용법
@@ -69,7 +70,10 @@ android_ci200/
 - **Wi-Fi 컨버터**: `TCP 연결 방식` 라디오 — **TCP 서버(수신 대기, 기본 · 포트 4001)** / **TCP 클라이언트(직접 접속 · `10.11.105.123:5051`)** · `내 폰 IP` 표시(새로고침) · `수신 대기 포트` 또는 NetEye `WAN IP`/`Listen Port` · `시뮬레이터 모드`(신규 설치 기본 ON) · `Wi-Fi 연결`/`연결 해제` 버튼 + 실시간 상태.
 - **수신 모니터**: 검정 모노스페이스 콘솔에 연결 이벤트(`서버 시작 :4001`, `클라이언트 접속 IP`, `연결 해제`, `오류: …`)와 마지막 수신 크기·시각, 원시 바이트 ASCII + HEX(최근 25줄)를 표시. `로그 지우기` 버튼.
 - 시뮬레이터가 켜져 있을 때 `Wi-Fi 연결`을 누르면 시뮬레이터를 자동으로 끄고(`sim_mode=0` 저장) 곧바로 Wi-Fi(TCP 서버/클라이언트)를 시작합니다.
-- **동작 설정**: `불안정(US) 상태에서도 계량 허용`(기본 ON) · `차량번호 클릭 시 저장 목록 자동 표시`(기본 ON) · `단가·금액 표시`(기본 OFF) · `계량 완료 시 증명서 공유/인쇄 묻기`(기본 ON).
+- **동작 설정**: `불안정(US) 상태에서도 계량 허용`(기본 ON) · `차량번호 클릭 시 저장 목록 자동 표시`(기본 ON) · `단가·금액 표시`(기본 OFF) · `계량 완료 시 증명서 공유/인쇄 묻기`(기본 ON) · **`소수점 자리수`** — `자동(저울 맞춤)`(기본) / `0자리 (1,234)` / `1자리 (1,234.5)` / `2자리 (1,234.56)` / `3자리 (1,234.567)`.
+  - 바꾸는 즉시 저장되어 계량 탭으로 돌아가면 바로 적용됩니다(설정 저장 버튼도 함께 저장).
+  - `자동(저울 맞춤)`은 최근 수신한 CI-200 프레임의 무게 원문(8바이트)에서 감지한 소수 자리수(예: `-1.62` → 2자리, `12450` → 0자리, `0.24` → 2자리)를 그대로 따라갑니다. 감지값은 `detected_decimals` 설정에 저장됩니다.
+  - 적용 범위: 계량 탭 빨간 LED 판·`1차 중량`/`2차 중량`/`실중량` 카드·저장 알림, 체류/완료 목록, 완료 요약(총 실중량), A4 3연식 계량증명서(`총중량`·`공차중량`·`감량`·`실중량`), CSV 중량 열(천 단위 쉼표 없이 고정 자리수), 차량등록 공차중량.
 - **회사 정보**: 상호 · TEL · FAX · 주소 · 전표 접두어(기본 `W`) → 계량증명서에 표시.
 - **차량등록 관리**: 차량 추가·수정·삭제 (차량번호·소속회사·품명·거래처·운전자·담당자·공차중량·탑승인원·입/출구분·비고).
 
@@ -94,6 +98,7 @@ android_ci200/
 - `실중량 = max(0, 기준 - 감량)` (소수 3자리 반올림).
 - `금액 = 실중량을 단가 단위(kg/t)로 환산 × 단가` (단가·금액 표시가 꺼져 있으면 0으로 저장).
 - 계량번호: `W-YYYYMMDD-001` (접두어는 설정값).
+- 중량 표시: 설정 `decimal_places`(`AUTO` | `0` | `1` | `2` | `3`)에 따라 천 단위 쉼표 + 고정 소수 자리로 표시한다(반올림 HALF_UP). `AUTO`는 저울 프레임에서 감지한 자리수를 따른다. 예) -1.62 → `-2` / `-1.6` / `-1.62` / `-1.620`.
 
 ## 6. 빌드 · 테스트
 
@@ -109,8 +114,10 @@ GitHub Actions: 저장소 루트의 `build-android.workflow.yml` 을
 JDK 17 + Android SDK 34 + Gradle 8.7 로 `testDebugUnitTest assembleDebug` 를 돌리고
 `CI200_Weighbridge.apk`(debug 서명 → 폰에 바로 설치 가능)를 아티팩트 `CI200_Weighbridge-android-apk` 로 올립니다.
 
-### 단위 테스트 (`Ci200ParserTest.kt`, 20개)
+### 단위 테스트 (`Ci200ParserTest.kt`, 24개)
 - 22바이트 정상(ST)/불안정(US)/과부하(OL) 프레임, 음수 무게
+- 무게 원문 8바이트에서 소수 자리수 감지(`    0.24`→2, `   -1.62`→2, `   12450`→0, `   123.5`→1, OL→0)
+- `formatWeight`/`formatPlain` 의 `AUTO`·`0`·`1`·`2`·`3` 자리수·천 단위 쉼표·-0.00 방지·잘못된 설정값 처리
 - Device ID `0x2C`(,) · `0x0A`(LF) 프레임, 21바이트 변형(공백 구분자 없음)
 - 1바이트씩 조각난 TCP 청크, CR/LF 경계 분할, 쓰레기 앞바이트 재동기화
 - 톤(t) 단위 kg 환산, Lamp 비트 해석, 잘못된 헤더 거부

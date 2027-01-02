@@ -123,16 +123,17 @@ object SlipPdfGenerator {
         val tare = if (single) 0.0 else w1
         val dateSrc = r.secondTime.ifEmpty { r.firstTime.ifEmpty { r.weighDate } }
 
+        val wf = WeightFormatConfig.from(st)
         val rows = ArrayList<Pair<String, String>>()
         rows.add("일 자" to slipDate(dateSrc))
         rows.add("번 호" to r.ticketNo.ifEmpty { "-" })
         rows.add("차량번호" to r.vehicleNo.ifEmpty { "-" })
         rows.add("거래처" to r.customer.ifEmpty { "-" })
         rows.add("품 명" to r.itemName.ifEmpty { "-" })
-        rows.add("총중량" to fmtKg(gross) + " kg")
-        rows.add("공차중량" to fmtKg(tare) + " kg")
-        rows.add("감율 / 감량" to fmtPct(r.lossPct) + " %   " + fmtKg(loss) + " kg")
-        rows.add("실중량" to fmtKg(net) + " kg")
+        rows.add("총중량" to wf.format(gross) + " kg")
+        rows.add("공차중량" to wf.format(tare) + " kg")
+        rows.add("감율 / 감량" to fmtPct(r.lossPct) + " %   " + wf.format(loss) + " kg")
+        rows.add("실중량" to wf.format(net) + " kg")
         rows.add("계량책임자" to "(인)")
         if (showPrice) {
             rows.add("단 가" to fmtWon(r.unitPrice) + " 원")
@@ -228,11 +229,6 @@ object SlipPdfGenerator {
         } catch (e: Exception) {
             "-"
         }
-    }
-
-    private fun fmtKg(value: Double): String {
-        val f = DecimalFormat("#,##0.###", DecimalFormatSymbols(Locale.US))
-        return f.format(value)
     }
 
     private fun fmtWon(value: Double): String {

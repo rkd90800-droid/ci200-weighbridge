@@ -31,6 +31,8 @@ data class Ci200Frame(
     val deviceId: Int,
     val lamp: Int,
     val weightText: String,
+    /** 무게 원문(8바이트 ASCII 필드)에서 센 소수점 아래 자리수. 예: "   -1.62" → 2, "   12450" → 0, 과부하 → 0 */
+    val decimalPlaces: Int,
     val unit: String,
     val weight: BigDecimal?,
     val stable: Boolean,
@@ -195,6 +197,7 @@ object Ci200Protocol {
             throw FrameException("non-ascii weight/unit field")
         }
         val weightText = String(weightField, Charsets.US_ASCII)
+        val decimalPlaces = countDecimalPlaces(weightText)
         val unit = String(unitField, Charsets.US_ASCII).trim().lowercase()
         if (unit !in VALID_UNITS) throw FrameException("bad unit field: $unit")
 
@@ -222,6 +225,7 @@ object Ci200Protocol {
             deviceId = deviceId,
             lamp = lamp,
             weightText = weightText,
+            decimalPlaces = decimalPlaces,
             unit = unit,
             weight = weight,
             stable = (lamp and LAMP_STABLE) != 0,
@@ -241,6 +245,23 @@ object Ci200Protocol {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * 무게 원문(8바이트 ASCII 필드)에서 소수점 아래 자리수를 센다.
+     * 소수점이 없으면 0, 과부하("--------")도 0. 예: "    0.24" → 2, "   -1.62" → 2, "   123.5" → 1
+     */
+    fun countDecimalPlaces(weightText: String): Int {
+        val t = weightText.trim()
+        val dot = t.indexOf('.')
+        if (dot < 0) return 0
+        var count = 0
+        var i = dot + 1
+        while (i < t.length && t[i].isDigit()) {
+            count++
+            i++
+        }
+        return count
     }
 }
 

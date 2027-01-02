@@ -14,7 +14,12 @@ import java.util.Locale
 /** 계량 완료 내역을 엑셀에서 바로 열리는 UTF-8 BOM CSV 로 내보낸다. */
 object CsvExporter {
 
-    fun exportCsv(context: Context, records: List<Weighing>, showPrice: Boolean): File {
+    fun exportCsv(
+        context: Context,
+        records: List<Weighing>,
+        showPrice: Boolean,
+        weightFormat: WeightFormatConfig = WeightFormatConfig()
+    ): File {
         val dir = File(context.cacheDir, "exports")
         if (!dir.exists()) dir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.KOREA).format(Date())
@@ -69,11 +74,11 @@ object CsvExporter {
             row.add(r.manager)
             row.add(r.passengers.toString())
             row.add(r.direction)
-            row.add(num(r.firstWeight))
-            row.add(num(r.secondWeight))
-            row.add(num(r.lossKg))
+            row.add(weightFormat.formatPlain(r.firstWeight))
+            row.add(weightFormat.formatPlain(r.secondWeight))
+            row.add(weightFormat.formatPlain(r.lossKg))
             row.add(num(r.lossPct))
-            row.add(num(r.netWeight))
+            row.add(weightFormat.formatPlain(r.netWeight))
             row.add(r.unit)
             if (showPrice) {
                 row.add(num(r.unitPrice))
@@ -92,7 +97,7 @@ object CsvExporter {
         val total = ArrayList<String>()
         for (i in headers.indices) total.add("")
         if (total.isNotEmpty()) total[0] = "합계"
-        if (total.size > 17) total[17] = num(totalNet)
+        if (total.size > 17) total[17] = weightFormat.formatPlain(totalNet)
         if (showPrice && total.size > 20) total[20] = totalAmount.toString()
         sb.append(total.joinToString(",") { csvField(it) }).append("\r\n")
 

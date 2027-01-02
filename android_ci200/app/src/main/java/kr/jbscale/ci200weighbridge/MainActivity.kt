@@ -38,6 +38,11 @@ class MainActivity : AppCompatActivity() {
     var latestFrame: Ci200Frame? = null
         private set
 
+    /** 마지막으로 수신한 CI-200 프레임의 무게 필드에서 감지한 소수 자리수 (AUTO 설정의 기준값). */
+    @Volatile
+    var detectedDecimals: Int = 0
+        private set
+
     var sourceState: String = "disconnected"
         private set
 
@@ -77,6 +82,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         db = WeighbridgeDb(applicationContext)
+        detectedDecimals = (db.getSetting(WeightFormat.DETECTED_KEY) ?: "0").trim().toIntOrNull()
+            ?.coerceIn(0, WeightFormat.MAX_DECIMALS) ?: 0
         setContentView(R.layout.activity_main)
 
         connPill = findViewById(R.id.connPill)
@@ -313,6 +320,14 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post {
             if (gen != sourceGen) return@post
             latestFrame = frame
+            if (frame.decimalPlaces != detectedDecimals) {
+                detectedDecimals = frame.decimalPlaces
+                try {
+                    db.setSetting(WeightFormat.DETECTED_KEY, frame.decimalPlaces.toString())
+                } catch (e: Exception) {
+                    // 설정 저장 실패가 수신을 막지 않는다
+                }
+            }
             frameCountTotal++
             notifyMonitor()
             for (l in ArrayList(frameListeners)) l(frame)
