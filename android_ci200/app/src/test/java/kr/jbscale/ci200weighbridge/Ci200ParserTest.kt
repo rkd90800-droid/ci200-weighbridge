@@ -732,4 +732,160 @@ class Ci200ParserTest {
             ss.close()
         }
     }
+
+    // ------------------------------------------------------------------
+    // v1.0.4 F31=4 명령 모드 중량 자동 요청(D{dd}KW)
+    // 형식: 'D' + dd(F26 Device ID 2자리) + 'K' + 'W' + CR + LF
+    // ------------------------------------------------------------------
+    private fun readExactly(input: java.io.InputStream, size: Int): ByteArray {
+        val buf = ByteArray(size)
+        var read = 0
+        while (read < size) {
+            val n = input.read(buf, read, size - read)
+            assertTrue("unexpected EOF after $read bytes", n > 0)
+            read += n
+        }
+        return buf
+    }
+
+    @Test
+    fun encodeWeightRequestCommandDeviceId00And11() {
+        val c0 = Ci200Protocol.encodeWeightRequestCommand(0)
+        assertEquals(7, c0.size)
+        assertEquals("44 30 30 4B 57 0D 0A", hex(c0))
+        assertEquals("D00KW\r\n", String(c0, Charsets.US_ASCII))
+        assertEquals("D00KW", Ci200Protocol.weightRequestAscii(0))
+
+        val c11 = Ci200Protocol.encodeWeightRequestCommand(11)
+        assertEquals(7, c11.size)
+        assertEquals("44 31 31 4B 57 0D 0A", hex(c11))
+        assertEquals("D11KW\r\n", String(c11, Charsets.US_ASCII))
+        assertEquals("D11KW", Ci200Protocol.weightRequestAscii(11))
+
+        // 범위(0~99) 밖은 0~99 로 잘라낸다
+        assertEquals("D99KW", Ci200Protocol.weightRequestAscii(150))
+        assertEquals("D00KW", Ci200Protocol.weightRequestAscii(-5))
+        assertEquals("44 39 39 4B 57 0D 0A", hex(Ci200Protocol.encodeWeightRequestCommand(150)))
+
+        // 영점 명령(D{dd}KZ)과는 마지막 글자(W/Z)만 다르다
+        assertEquals("D00K", Ci200Protocol.zeroCommandAscii(0).dropLast(1))
+        assertEquals("D00K", Ci200Protocol.weightRequestAscii(0).dropLast(1))
+        assertEquals("D07K", Ci200Protocol.zeroCommandAscii(7).dropLast(1))
+        assertEquals("D07K", Ci200Protocol.weightRequestAscii(7).dropLast(1))
+    }
+
+    @Test
+    fun frameBufferResyncsAfterCommandEchoPrefix() {
+        val raw = capturedRealFrame()
+
+        // 1) 명령 메아리 D00KW\r\n 뒤에 실제 프레임이 한 덩어리로 온 경우 — 오류로 세지 않고 건너뛴다
+        val buf1 = Ci200FrameBuffer()
+        val f1 = buf1.feedParsed(Ci200Protocol.encodeWeightRequestCommand(0) + raw)
+        assertEquals(1, f1.size)
+        assertEquals("ST", f1[0].status)
+        assertEquals("GS", f1[0].mode)
+        assertEquals(0.24, f1[0].weight!!.toDouble(), 0.0001)
+        assertEquals(2, f1[0].decimalPlaces)
+        assertEquals(0xC4, f1[0].lamp)
+        assertEquals(0, buf1.errorCount)
+        assertEquals(0, buf1.pending.size)
+
+        // 2) 영점 명령 메아리 D00KZ\r\n + 프레임을 1바이트씩 조각내도 그대로 파싱된다
+        val buf2 = Ci200FrameBuffer()
+        val stream = Ci200Protocol.encodeZeroCommand(0) + raw
+        val out = ArrayList<Ci200Frame>()
+        for (b in stream) out.addAll(buf2.feedParsed(byteArrayOf(b)))
+        assertEquals(1, out.size)
+        assertEquals(0.24, out[0].weight!!.toDouble(), 0.0001)
+        assertEquals(2, out[0].decimalPlaces)
+        assertEquals(0, buf2.errorCount)
+        assertEquals(0, buf2.pending.size)
+
+        // 3) 메아리 뒤에 바로 프레임 헤더가 붙어 CR LF 구분 없이 와도 ST, 헤더로 재동기화한다
+        val buf3 = Ci200FrameBuffer()
+        val glued = Ci200Protocol.weightRequestAscii(0).toByteArray(Charsets.US_ASCII) + raw
+        val f3 = buf3.feedParsed(glued)
+        assertEquals(1, f3.size)
+        assertEquals("ST", f3[0].status)
+        assertEquals(0.24, f3[0].weight!!.toDouble(), 0.0001)
+        assertEquals(0, buf3.pending.size)
+
+        // 4) 요청/응답 반복: D11KW 메아리 + 프레임 2쌍이 한 번에 와도 둘 다 파싱
+        val buf4 = Ci200FrameBuffer()
+        val two = Ci200Protocol.encodeWeightRequestCommand(11) + raw +
+            Ci200Protocol.encodeWeightRequestCommand(11) + raw
+        val f4 = buf4.feedParsed(two)
+        assertEquals(2, f4.size)
+        assertEquals(0.24, f4[0].weight!!.toDouble(), 0.0001)
+        assertEquals(0.24, f4[1].weight!!.toDouble(), 0.0001)
+        assertEquals(0, buf4.errorCount)
+    }
+
+    @Test
+    fun tcpServerWeightRequestLoopbackGetsCapturedFrame() {
+        val frames = CopyOnWriteArrayList<Ci200Frame>()
+        val states = CopyOnWriteArrayList<String>()
+        val server = Ci200TcpServer(
+            port = 0,
+            onFrame = { f -> frames.add(f) },
+            onState = { s -> states.add(s) }
+        )
+        server.start()
+        try {
+            assertTrue(waitFor(5000) { states.contains("listening") && server.boundPort > 0 })
+            // NetEye 뒤의 CI-200A 흉내: D00KW\r\n 을 읽으면 캡처 프레임으로 응답한다
+            val device = Socket("127.0.0.1", server.boundPort)
+            device.tcpNoDelay = true
+            device.soTimeout = 3000
+            try {
+                assertTrue(waitFor(5000) { states.contains("connected") })
+                val input = device.getInputStream()
+                val output = device.getOutputStream()
+                val captured = capturedRealFrame()
+
+                // 1회차: D00KW\r\n → 실제 캡처 프레임(0.24 kg, 소수 2자리)으로 응답
+                assertTrue(server.send(Ci200Protocol.encodeWeightRequestCommand(0)))
+                val cmd1 = readExactly(input, 7)
+                assertEquals("44 30 30 4B 57 0D 0A", hex(cmd1))
+                output.write(captured)
+                output.flush()
+
+                // 2회차: 곧바로 한 번 더 요청 → 다른 중량으로 응답
+                assertTrue(server.send(Ci200Protocol.encodeWeightRequestCommand(0)))
+                val cmd2 = readExactly(input, 7)
+                assertEquals("44 30 30 4B 57 0D 0A", hex(cmd2))
+                output.write(Ci200Protocol.encodeFrame(BigDecimal("12450.0"), "ST", "GS", 0, "kg"))
+                output.flush()
+
+                assertTrue("frames=${frames.size}", waitFor(5000) { frames.size == 2 })
+                val first = frames[0]
+                assertEquals("ST", first.status)
+                assertEquals("GS", first.mode)
+                assertEquals(0.24, first.weight!!.toDouble(), 0.0001)
+                assertEquals("kg", first.unit)
+                assertEquals(2, first.decimalPlaces)
+                assertEquals(0xC4, first.lamp)
+                assertTrue(first.raw.contentEquals(captured))
+                assertEquals(12450.0, frames[1].weightKg!!.toDouble(), 0.001)
+            } finally {
+                device.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun pollIntervalClampedAndDefaults() {
+        assertEquals(300L, WeighbridgeDb.clampPollIntervalMs(null))
+        assertEquals(300L, WeighbridgeDb.clampPollIntervalMs(""))
+        assertEquals(300L, WeighbridgeDb.clampPollIntervalMs("abc"))
+        assertEquals(150L, WeighbridgeDb.clampPollIntervalMs("50"))
+        assertEquals(150L, WeighbridgeDb.clampPollIntervalMs("150"))
+        assertEquals(500L, WeighbridgeDb.clampPollIntervalMs("500"))
+        assertEquals(2000L, WeighbridgeDb.clampPollIntervalMs("2500"))
+        assertEquals("1", WeighbridgeDb.DEFAULT_SETTINGS[WeighbridgeDb.SETTING_COMMAND_MODE_POLL])
+        assertEquals("300", WeighbridgeDb.DEFAULT_SETTINGS[WeighbridgeDb.SETTING_POLL_INTERVAL_MS])
+        assertEquals("00", WeighbridgeDb.DEFAULT_SETTINGS["device_id"])
+    }
 }

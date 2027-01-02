@@ -77,6 +77,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
+    // F31=4 명령 모드 중량 자동 요청 (D{dd}KW 폴링, v1.0.4)
+    // ------------------------------------------------------------------
+    @Volatile
+    private var pollRunning: Boolean = false
+    private var pollThread: Thread? = null
+
+    /** 중량 요청(D{dd}KW)·영점 명령(D{dd}KZ) 송신 순서를 지키는 잠금 (충돌 방지). */
+    private val pollLock = Any()
+
+    /** 영점 명령을 보낸 뒤 이 시각까지는 D{dd}KW 폴링을 멈춘다 (System.currentTimeMillis 기준). */
+    private var pollPausedUntil: Long = 0L
+
+    /** 폴링으로 보낸 중량 요청(D{dd}KW) 횟수 — 수신 모니터 요약 줄에 조용히 표시한다. */
+    @Volatile
+    var pollCount: Long = 0L
+        private set
+
+    // ------------------------------------------------------------------
     // 수신 모니터 (설정 화면 콘솔)
     // ------------------------------------------------------------------
     private val monitorEntries = ArrayDeque<MonitorEntry>()
@@ -189,9 +207,14 @@ class MainActivity : AppCompatActivity() {
     fun monitorSnapshot(): List<MonitorEntry> = ArrayList(monitorEntries)
 
     fun monitorLastRxText(): String {
-        if (lastRxMillis <= 0L) return "마지막 수신: 없음 · 프레임 0"
-        val t = monitorTimeFormat.format(Date(lastRxMillis))
-        return "마지막 수신: $t · ${lastRxSize}B (총 ${totalRxBytes}B · 프레임 $frameCountTotal)"
+        val base = if (lastRxMillis <= 0L) {
+            "마지막 수신: 없음 · 프레임 0"
+        } else {
+            val t = monitorTimeFormat.format(Date(lastRxMillis))
+            "마지막 수신: $t · ${lastRxSize}B (총 ${totalRxBytes}B · 프레임 $frameCountTotal)"
+        }
+        if (pollCount <= 0L) return base
+        return "$base · 중량 요청 ${pollCount}회${if (pollRunning) " (폴링 중)" else ""}"
     }
 
     fun clearMonitor() {
@@ -200,6 +223,7 @@ class MainActivity : AppCompatActivity() {
         lastRxSize = 0
         totalRxBytes = 0L
         frameCountTotal = 0L
+        pollCount = 0L
         notifyMonitor()
     }
 
@@ -279,6 +303,10 @@ class MainActivity : AppCompatActivity() {
             mainHandler.post { onResult(false) }
             return
         }
+        // 충돌 방지: D{dd}KZ 가 저울에 처리되는 동안 D{dd}KW 폴링을 잠시 멈춘다
+        synchronized(pollLock) {
+            pollPausedUntil = System.currentTimeMillis() + ZERO_POLL_PAUSE_MS
+        }
         txExecutor.execute {
             val sent = try {
                 if (server != null) server.send(bytes) else client?.send(bytes) ?: false
@@ -287,9 +315,113 @@ class MainActivity : AppCompatActivity() {
             }
             mainHandler.post {
                 if (gen == sourceGen) {
-                    if (sent) appendTx(bytes) else appendEvent("TX 실패 — 연결된 저울이 없습니다 ($ascii)")
+                    if (sent) {
+                        appendTx(bytes)
+                    } else {
+                        synchronized(pollLock) { pollPausedUntil = 0L }
+                        appendEvent("TX 실패 — 연결된 저울이 없습니다 ($ascii)")
+                    }
                 }
                 onResult(sent)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // F31=4 명령 모드 중량 자동 요청 (D{dd}KW)
+    // ------------------------------------------------------------------
+    /** 설정 화면에서 'F31=4 명령 모드' 스위치를 바꿨을 때 즉시 반영한다 (재연결 불필요). */
+    fun onPollSettingChanged() {
+        if (!isSimMode && sourceState == "connected" && isCommandModePollEnabled()) {
+            startPolling()
+        } else {
+            stopPolling()
+        }
+    }
+
+    private fun isCommandModePollEnabled(): Boolean {
+        return try {
+            (db.getSetting(WeighbridgeDb.SETTING_COMMAND_MODE_POLL) ?: "1").trim() == "1"
+        } catch (e: Exception) {
+            true
+        }
+    }
+
+    private fun startPolling() {
+        stopPolling()
+        if (isSimMode || sourceState != "connected") return
+        if (!isCommandModePollEnabled()) return
+        val server = if (isTcpServerMode) tcpServer else null
+        val client = if (isTcpServerMode) null else tcpClient
+        if (server == null && client == null) return
+        val intervalMs = try {
+            WeighbridgeDb.clampPollIntervalMs(db.getSetting(WeighbridgeDb.SETTING_POLL_INTERVAL_MS))
+        } catch (e: Exception) {
+            WeighbridgeDb.DEFAULT_POLL_INTERVAL_MS
+        }
+        val deviceId = Ci200Protocol.normalizeDeviceId(
+            try {
+                db.getSetting("device_id")
+            } catch (e: Exception) {
+                null
+            }
+        ).toIntOrNull() ?: 0
+        val command = Ci200Protocol.encodeWeightRequestCommand(deviceId)
+        synchronized(pollLock) { pollPausedUntil = 0L }
+        pollCount = 0L
+        pollRunning = true
+        val t = Thread({ pollLoop(server, client, command, intervalMs) }, "Ci200WeightPoll")
+        t.isDaemon = true
+        pollThread = t
+        t.start()
+        notifyMonitor()
+    }
+
+    private fun stopPolling() {
+        pollRunning = false
+        val t = pollThread
+        pollThread = null
+        if (t != null && t !== Thread.currentThread()) {
+            t.interrupt()
+            try {
+                t.join(600L)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    /**
+     * intervalMs 마다 D{dd}KW 를 보내 저울의 22바이트 중량 프레임을 유도한다 (백그라운드 스레드).
+     * sendZeroCommand() 가 pollPausedUntil 을 세우면 그 동안은 보내지 않는다 — D{dd}KZ 와 겹치지 않는다.
+     * 송신(D00KW)은 수신 모니터에 남기지 않고 pollCount 로만 조용히 센다.
+     */
+    private fun pollLoop(
+        server: Ci200TcpServer?,
+        client: Ci200TcpClient?,
+        command: ByteArray,
+        intervalMs: Long
+    ) {
+        while (pollRunning && !Thread.currentThread().isInterrupted) {
+            var waitMs = intervalMs
+            var sent = false
+            synchronized(pollLock) {
+                val now = System.currentTimeMillis()
+                if (now < pollPausedUntil) {
+                    waitMs = (pollPausedUntil - now).coerceAtLeast(20L)
+                } else {
+                    sent = try {
+                        if (server != null) server.send(command) else client?.send(command) ?: false
+                    } catch (e: Exception) {
+                        false
+                    }
+                }
+            }
+            if (sent) pollCount++
+            try {
+                Thread.sleep(waitMs)
+            } catch (e: InterruptedException) {
+                break
             }
         }
     }
@@ -418,6 +550,11 @@ class MainActivity : AppCompatActivity() {
     private fun setSourceState(state: String) {
         sourceState = state
         updatePill(state)
+        if (state == "connected" && !isSimMode) {
+            startPolling()
+        } else {
+            stopPolling()
+        }
         for (l in ArrayList(stateListeners)) l(state)
     }
 
@@ -468,6 +605,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         sourceGen++
+        stopPolling()
         stopSourcesOnly()
         txExecutor.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
@@ -476,5 +614,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val MONITOR_MAX_ENTRIES = 150
+
+        /** 영점 명령(D{dd}KZ) 송신 후 중량 요청(D{dd}KW)을 멈춰 두는 시간 — 저울이 영점을 처리할 시간. */
+        private const val ZERO_POLL_PAUSE_MS = 500L
     }
 }

@@ -269,6 +269,28 @@ object Ci200Protocol {
         return String.format(Locale.US, "D%02dKZ", deviceId.coerceIn(0, 99))
     }
 
+    /**
+     * CAS CI-200A 공식 "Weight Request" 원격 명령을 만든다 (F31=4 명령 모드에서 실시간 중량을 받을 때).
+     * 형식: 'D' + dd(F26 Device ID 2자리 ASCII, 00~99) + 'K' + 'W' + CR + LF
+     * 예) Device ID 00 → "D00KW\r\n" (44 30 30 4B 57 0D 0A)
+     *     Device ID 11 → "D11KW\r\n" (44 31 31 4B 57 0D 0A)
+     * 저울은 이 명령을 받을 때마다 22바이트 중량 프레임 1개로 응답한다.
+     * 범위를 벗어난 Device ID 는 0~99 로 잘라낸다.
+     */
+    fun encodeWeightRequestCommand(deviceId: Int = 0): ByteArray {
+        val head = weightRequestAscii(deviceId).toByteArray(Charsets.US_ASCII)
+        val out = ByteArray(head.size + 2)
+        System.arraycopy(head, 0, out, 0, head.size)
+        out[head.size] = CR
+        out[head.size + 1] = LF
+        return out
+    }
+
+    /** 중량 요청 명령의 ASCII 부분 (예: "D00KW"). */
+    fun weightRequestAscii(deviceId: Int = 0): String {
+        return String.format(Locale.US, "D%02dKW", deviceId.coerceIn(0, 99))
+    }
+
     /** "0" / "00" / "11" 같은 입력을 2자리 Device ID 문자열(00~99)로 정규화한다. */
     fun normalizeDeviceId(raw: String?): String {
         val n = raw?.trim()?.toIntOrNull() ?: 0
@@ -335,6 +357,25 @@ private fun startsWithHeaderPrefix(candidate: ByteArray): Boolean {
     return head == "ST," || head == "US," || head == "OL,"
 }
 
+/**
+ * 저울이 중계기(NetEye 등)를 통해 자기에게 보낸 명령을 그대로 되돌려 보내는(echo) 경우
+ * "D00KW" / "D00KZ" 같은 5바이트 조각이 CR LF 로 끝나 프레임 후보로 들어온다.
+ * 이는 오류가 아니라 명령 메아리이므로 errorCount 를 올리지 않고 조용히 버린다.
+ */
+private fun isCommandEcho(candidate: ByteArray): Boolean {
+    if (candidate.size != 5) return false
+    val b0 = candidate[0].toInt()
+    val b1 = candidate[1].toInt()
+    val b2 = candidate[2].toInt()
+    val b3 = candidate[3].toInt()
+    val b4 = candidate[4].toInt()
+    if (b0 != 'D'.code) return false
+    if (b1 < '0'.code || b1 > '9'.code) return false
+    if (b2 < '0'.code || b2 > '9'.code) return false
+    if (b3 != 'K'.code) return false
+    return b4 == 'W'.code || b4 == 'Z'.code
+}
+
 private fun resyncBuffer(input: ByteArray): ByteArray {
     var p = -1
     for (marker in HEADER_MARKERS) {
@@ -383,6 +424,9 @@ class Ci200FrameBuffer(
 
             if (Ci200Protocol.tryParse(candidate, strictLength) != null) {
                 frames.add(candidate)
+                continue
+            }
+            if (isCommandEcho(candidate)) {
                 continue
             }
 

@@ -49,6 +49,7 @@ class SettingsFragment : Fragment() {
     private lateinit var spDecimalPlaces: Spinner
     private lateinit var tvDecimalHint: TextView
     private lateinit var etDeviceId: EditText
+    private lateinit var swCommandModePoll: SwitchCompat
     private lateinit var etCompanyName: EditText
     private lateinit var etCompanyPhone: EditText
     private lateinit var etCompanyFax: EditText
@@ -139,6 +140,7 @@ class SettingsFragment : Fragment() {
         spDecimalPlaces = view.findViewById(R.id.spDecimalPlaces)
         tvDecimalHint = view.findViewById(R.id.tvDecimalHint)
         etDeviceId = view.findViewById(R.id.etDeviceId)
+        swCommandModePoll = view.findViewById(R.id.swCommandModePoll)
         etCompanyName = view.findViewById(R.id.etCompanyName)
         etCompanyPhone = view.findViewById(R.id.etCompanyPhone)
         etCompanyFax = view.findViewById(R.id.etCompanyFax)
@@ -172,6 +174,7 @@ class SettingsFragment : Fragment() {
         decimalPosition = decimalValues.indexOf(dp).let { if (it >= 0) it else 0 }
         spDecimalPlaces.setSelection(decimalPosition, false)
         etDeviceId.setText(Ci200Protocol.normalizeDeviceId(s["device_id"]))
+        swCommandModePoll.isChecked = (s[WeighbridgeDb.SETTING_COMMAND_MODE_POLL] ?: "1").trim() == "1"
         loading = false
         updateModeVisibility()
         refreshMyIp()
@@ -246,6 +249,17 @@ class SettingsFragment : Fragment() {
             if (loading) return@setOnCheckedChangeListener
             db.setSetting("auto_print", if (isChecked) "1" else "0")
         }
+        swCommandModePoll.setOnCheckedChangeListener { _, isChecked ->
+            if (loading) return@setOnCheckedChangeListener
+            db.setSetting(WeighbridgeDb.SETTING_COMMAND_MODE_POLL, if (isChecked) "1" else "0")
+            // 재연결 없이 바로 폴링을 시작/중지한다
+            (activity as? MainActivity)?.onPollSettingChanged()
+            val interval = WeighbridgeDb.clampPollIntervalMs(db.getSetting(WeighbridgeDb.SETTING_POLL_INTERVAL_MS))
+            toast(
+                if (isChecked) "F31=4 명령 모드: ${interval}ms 마다 중량을 자동 요청합니다."
+                else "중량 자동 요청을 껐습니다."
+            )
+        }
         btnSaveSettings.setOnClickListener { saveAll() }
         btnConnect.setOnClickListener { onConnectClicked() }
         btnVehicleManage.setOnClickListener { showVehicleListDialog() }
@@ -303,6 +317,7 @@ class SettingsFragment : Fragment() {
         values["vehicle_popup_enabled"] = if (swPopup.isChecked) "1" else "0"
         values["show_price"] = if (swPrice.isChecked) "1" else "0"
         values["auto_print"] = if (swAutoPrint.isChecked) "1" else "0"
+        values[WeighbridgeDb.SETTING_COMMAND_MODE_POLL] = if (swCommandModePoll.isChecked) "1" else "0"
         values[WeightFormat.SETTING_KEY] = decimalValues.getOrElse(spDecimalPlaces.selectedItemPosition) { WeightFormat.AUTO }
         val deviceId = Ci200Protocol.normalizeDeviceId(etDeviceId.text?.toString())
         etDeviceId.setText(deviceId)

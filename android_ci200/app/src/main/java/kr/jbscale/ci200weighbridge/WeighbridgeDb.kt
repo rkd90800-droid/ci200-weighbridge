@@ -710,6 +710,19 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
         const val STATUS_WAITING = "WAITING"
         const val STATUS_DONE = "DONE"
 
+        // v1.0.4: F31=4 명령 모드 중량 자동 요청(D{dd}KW) 설정 키
+        const val SETTING_COMMAND_MODE_POLL = "command_mode_poll"
+        const val SETTING_POLL_INTERVAL_MS = "poll_interval_ms"
+        const val DEFAULT_POLL_INTERVAL_MS = 300L
+        const val MIN_POLL_INTERVAL_MS = 150L
+        const val MAX_POLL_INTERVAL_MS = 2000L
+
+        /** poll_interval_ms 설정값을 150~2000ms 로 제한한다. 비었거나 숫자가 아니면 기본 300ms. */
+        fun clampPollIntervalMs(raw: String?): Long {
+            val n = raw?.trim()?.toLongOrNull() ?: DEFAULT_POLL_INTERVAL_MS
+            return n.coerceIn(MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS)
+        }
+
         val DEFAULT_SETTINGS: Map<String, String> = linkedMapOf(
             "sim_mode" to "1",
             // TCP 연결 방식: SERVER(폰이 수신 대기 — NetEye가 Client 모드일 때) / CLIENT(폰이 직접 접속)
@@ -719,8 +732,12 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
             "tcp_host" to "10.11.105.123",
             "tcp_port" to "5051",
             "allow_unstable" to "1",
-            // CI-200 F26 Device ID (00~99) — 원격 영점 명령 'D{dd}KZ' 에 사용
+            // CI-200 F26 Device ID (00~99) — 원격 영점 명령 'D{dd}KZ' · 중량 요청 'D{dd}KW' 에 사용
             "device_id" to "00",
+            // F31=4 명령 모드: 켜면 poll_interval_ms 마다 'D{dd}KW' 를 보내 실시간 중량을 받는다 (기본 ON)
+            "command_mode_poll" to "1",
+            // 중량 요청 주기 (ms, 150~2000 으로 제한)
+            "poll_interval_ms" to "300",
             // 소수점 자리수: AUTO(연결된 CI-200 표시를 그대로 따라감) / 0 / 1 / 2 / 3
             "decimal_places" to "AUTO",
             // 마지막으로 수신한 CI-200 프레임의 무게 필드에서 감지한 소수 자리수 (AUTO 의 기준값)
