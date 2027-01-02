@@ -11,30 +11,23 @@ import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
-import android.widget.AutoCompleteTextView
 import android.widget.EditText
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import java.text.DecimalFormat
-import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 class WeighFragment : Fragment() {
 
-    private enum class Mode { FIRST, SECOND, SINGLE }
+    private enum class Mode { FIRST, SECOND }
 
     private lateinit var db: WeighbridgeDb
 
     private lateinit var tvModeChip: TextView
-    private lateinit var tvManualBadge: TextView
     private lateinit var tvSourceBadge: TextView
     private lateinit var tvClock: TextView
     private lateinit var tvWeight: TextView
@@ -46,20 +39,6 @@ class WeighFragment : Fragment() {
     private lateinit var etWeight2: EditText
     private lateinit var etNet: EditText
 
-    private lateinit var etVehicle: AutoCompleteTextView
-    private lateinit var etCompany: EditText
-    private lateinit var etItem: EditText
-    private lateinit var etCustomer: EditText
-    private lateinit var etDriver: EditText
-    private lateinit var etManager: EditText
-    private lateinit var etLossKg: EditText
-    private lateinit var etPassengers: EditText
-    private lateinit var spDirection: Spinner
-    private lateinit var etNote: EditText
-    private lateinit var etUnitPrice: EditText
-    private lateinit var etAmount: EditText
-    private lateinit var rowPrice: View
-
     // v1.0.5: CI-600 접점 설정 (S1 / S2)
     private lateinit var etSp1: EditText
     private lateinit var etSp2: EditText
@@ -67,27 +46,34 @@ class WeighFragment : Fragment() {
     private lateinit var btnSendSp1: MaterialButton
     private lateinit var btnSendSp2: MaterialButton
 
-    private lateinit var btnFirst: MaterialButton
-    private lateinit var btnSecond: MaterialButton
-    private lateinit var btnSingle: MaterialButton
-    private lateinit var btnManual: MaterialButton
-    private lateinit var btnSave: MaterialButton
-    private lateinit var btnReset: MaterialButton
+    // v1.0.7: 실시간 중량 그래프
+    private lateinit var graphView: WeightGraphView
+    private lateinit var tvGraphStats: TextView
+    private lateinit var btnRange30: MaterialButton
+    private lateinit var btnRange60: MaterialButton
+    private lateinit var btnRange300: MaterialButton
+    private lateinit var btnGraphPause: MaterialButton
+    private lateinit var btnGraphReset: MaterialButton
+
     private lateinit var btnZero: MaterialButton
 
     private var mode = Mode.FIRST
-    private var manual = false
     private var currentRecord: Weighing? = null
     private var pendingFrame: Ci200Frame? = null
     private var updating = false
-    private var showPriceCached = false
     private var allowUnstableCached = true
     private var weightFormat = WeightFormatConfig()
+
+    private var rangeMs = WeightGraphView.DEFAULT_WINDOW_MS
+    private var graphPaused = false
 
     private val clockFormat = SimpleDateFormat("MM-dd HH:mm:ss", Locale.KOREA)
     private val uiHandler = Handler(Looper.getMainLooper())
 
-    private val frameListener: (Ci200Frame) -> Unit = { frame -> pendingFrame = frame }
+    private val frameListener: (Ci200Frame) -> Unit = { frame ->
+        pendingFrame = frame
+        recordGraphSample(frame)
+    }
     private val stateListener: (String) -> Unit = { _ -> renderTick() }
 
     private val ticker = object : Runnable {
@@ -110,20 +96,17 @@ class WeighFragment : Fragment() {
         val act = requireActivity() as MainActivity
         db = act.db
         bindViews(view)
-        setupDirectionSpinner()
-        setupVehicleDropdown()
         setupButtons()
         setupWatchers()
+        setupSetpoints()
+        setupGraph()
 
         act.addFrameListener(frameListener)
         act.addStateListener(stateListener)
         pendingFrame = act.latestFrame
 
         applySettingsVisibility()
-        setupSetpoints()
-        updateManualUi()
         updateModeUi()
-        refreshVehicleAdapter()
         renderTick()
         uiHandler.post(ticker)
     }
@@ -139,16 +122,14 @@ class WeighFragment : Fragment() {
     fun onShown() {
         if (!isAdded || view == null || !::db.isInitialized) return
         applySettingsVisibility()
-        refreshVehicleAdapter()
-        updateManualUi()
         updateModeUi()
         updateSetpointPreview()
+        applyGraphSetpoints()
         renderTick()
     }
 
     private fun bindViews(view: View) {
         tvModeChip = view.findViewById(R.id.tvModeChip)
-        tvManualBadge = view.findViewById(R.id.tvManualBadge)
         tvSourceBadge = view.findViewById(R.id.tvSourceBadge)
         tvClock = view.findViewById(R.id.tvClock)
         tvWeight = view.findViewById(R.id.tvWeight)
@@ -160,98 +141,24 @@ class WeighFragment : Fragment() {
         etWeight2 = view.findViewById(R.id.etWeight2)
         etNet = view.findViewById(R.id.etNet)
 
-        etVehicle = view.findViewById(R.id.etVehicle)
-        etCompany = view.findViewById(R.id.etCompany)
-        etItem = view.findViewById(R.id.etItem)
-        etCustomer = view.findViewById(R.id.etCustomer)
-        etDriver = view.findViewById(R.id.etDriver)
-        etManager = view.findViewById(R.id.etManager)
-        etLossKg = view.findViewById(R.id.etLossKg)
-        etPassengers = view.findViewById(R.id.etPassengers)
-        spDirection = view.findViewById(R.id.spDirection)
-        etNote = view.findViewById(R.id.etNote)
-        etUnitPrice = view.findViewById(R.id.etUnitPrice)
-        etAmount = view.findViewById(R.id.etAmount)
-        rowPrice = view.findViewById(R.id.rowPrice)
-
         etSp1 = view.findViewById(R.id.etSp1)
         etSp2 = view.findViewById(R.id.etSp2)
         tvSpPreview = view.findViewById(R.id.tvSpPreview)
         btnSendSp1 = view.findViewById(R.id.btnSendSp1)
         btnSendSp2 = view.findViewById(R.id.btnSendSp2)
 
-        btnFirst = view.findViewById(R.id.btnFirst)
-        btnSecond = view.findViewById(R.id.btnSecond)
-        btnSingle = view.findViewById(R.id.btnSingle)
-        btnManual = view.findViewById(R.id.btnManual)
-        btnSave = view.findViewById(R.id.btnSave)
-        btnReset = view.findViewById(R.id.btnReset)
+        graphView = view.findViewById(R.id.weightGraph)
+        tvGraphStats = view.findViewById(R.id.tvGraphStats)
+        btnRange30 = view.findViewById(R.id.btnRange30)
+        btnRange60 = view.findViewById(R.id.btnRange60)
+        btnRange300 = view.findViewById(R.id.btnRange300)
+        btnGraphPause = view.findViewById(R.id.btnGraphPause)
+        btnGraphReset = view.findViewById(R.id.btnGraphReset)
+
         btnZero = view.findViewById(R.id.btnZero)
     }
 
-    private fun setupDirectionSpinner() {
-        val adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_item, listOf("입고", "출고"))
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        spDirection.adapter = adapter
-    }
-
-    private fun setDirection(value: String) {
-        val idx = if (value.trim() == "출고") 1 else 0
-        if (spDirection.selectedItemPosition != idx) spDirection.setSelection(idx)
-    }
-
-    private fun selectedDirection(): String {
-        val v = spDirection.selectedItem?.toString() ?: "입고"
-        return if (v == "출고") "출고" else "입고"
-    }
-
-    private fun setupVehicleDropdown() {
-        etVehicle.setThreshold(0)
-        etVehicle.setOnClickListener { showVehicleDropdown() }
-        etVehicle.setOnItemClickListener { _, _, position, _ ->
-            val adapter = etVehicle.adapter ?: return@setOnItemClickListener
-            val item = adapter.getItem(position) as? String ?: return@setOnItemClickListener
-            etVehicle.setText(item)
-            etVehicle.setSelection(item.length)
-            applyVehicleInfo(item)
-        }
-    }
-
-    private fun refreshVehicleAdapter() {
-        if (!isAdded || !::db.isInitialized || !::etVehicle.isInitialized) return
-        val names = db.savedVehicleNumbers()
-        val adapter = ArrayAdapter(requireContext(), android.R.layout.simple_dropdown_item_1line, names)
-        etVehicle.setAdapter(adapter)
-    }
-
-    private fun showVehicleDropdown() {
-        if (!db.getBool("vehicle_popup_enabled", true)) return
-        refreshVehicleAdapter()
-        etVehicle.post { etVehicle.showDropDown() }
-    }
-
-    private fun applyVehicleInfo(plate: String) {
-        val info = db.getVehicleOrLatest(plate) ?: return
-        if (info.companyAffil.isNotEmpty()) etCompany.setText(info.companyAffil)
-        if (info.itemName.isNotEmpty()) etItem.setText(info.itemName)
-        if (info.customer.isNotEmpty()) etCustomer.setText(info.customer)
-        if (info.driver.isNotEmpty()) etDriver.setText(info.driver)
-        if (info.manager.isNotEmpty()) etManager.setText(info.manager)
-        if (info.passengers > 0) etPassengers.setText(info.passengers.toString())
-        if (info.direction.isNotEmpty()) setDirection(info.direction)
-        if (manual && info.tareWeight > 0.0) {
-            etWeight1.setText(fmtWeight(info.tareWeight))
-            recomputeDisplayNet()
-        }
-    }
-
     private fun setupButtons() {
-        btnFirst.setOnClickListener { onModeButton(Mode.FIRST) }
-        btnSecond.setOnClickListener { onModeButton(Mode.SECOND) }
-        btnSingle.setOnClickListener { onModeButton(Mode.SINGLE) }
-        btnManual.setOnClickListener { toggleManual() }
-        btnSave.setOnClickListener { onSaveClicked() }
-        btnReset.setOnClickListener { resetForm(clearAll = true) }
         btnZero.setOnClickListener { onZeroClicked() }
     }
 
@@ -296,6 +203,7 @@ class WeighFragment : Fragment() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 updateSetpointPreview()
+                applyGraphSetpoints()
             }
         }
         etSp1.addTextChangedListener(spWatcher)
@@ -303,6 +211,7 @@ class WeighFragment : Fragment() {
         btnSendSp1.setOnClickListener { onSendSetpointClicked(1) }
         btnSendSp2.setOnClickListener { onSendSetpointClicked(2) }
         updateSetpointPreview()
+        applyGraphSetpoints()
     }
 
     /** 입력된 두 값을 지금 설정(Device ID·소수 자리수)대로 바꿨을 때 나갈 명령을 작은 미리보기 줄에 보여 준다. */
@@ -319,6 +228,14 @@ class WeighFragment : Fragment() {
         if (tvSpPreview.text.toString() != text) tvSpPreview.text = text
     }
 
+    /** 그래프의 SP1/SP2 기준선에 지금 입력칸 값을 바로 반영한다 (숫자가 아니면 선을 그리지 않는다). */
+    private fun applyGraphSetpoints() {
+        if (!::graphView.isInitialized || !::etSp1.isInitialized || !::etSp2.isInitialized) return
+        val s1 = WeightGraphMath.parseSetpoint(etSp1.text?.toString())
+        val s2 = WeightGraphMath.parseSetpoint(etSp2.text?.toString())
+        graphView.setSetpoints(s1, s2)
+    }
+
     /**
      * 전송 버튼: 입력값을 sp1_value / sp2_value 에 저장하고 저울 명령으로 바꿔 보낸다.
      * Wi-Fi 모드는 영점과 같은 충돌 방지 창(pollLock + 500ms)을 쓰고, SIM 모드는 미리보기만 안내한다.
@@ -329,6 +246,7 @@ class WeighFragment : Fragment() {
         val key = if (step == 1) WeighbridgeDb.SETTING_SP1_VALUE else WeighbridgeDb.SETTING_SP2_VALUE
         val text = et.text.toString().trim()
         db.setSetting(key, text)
+        applyGraphSetpoints()
         val dp = activeDecimals()
         val raw = Ci200Protocol.parseSetpointToRawInt(text, dp)
         if (raw == null) {
@@ -354,6 +272,117 @@ class WeighFragment : Fragment() {
         }
     }
 
+    // ------------------------------------------------------------------
+    // 실시간 중량 그래프 (v1.0.7)
+    // ------------------------------------------------------------------
+    private fun setupGraph() {
+        graphView.setWindowMs(rangeMs)
+        graphView.setFormat(weightFormat)
+        btnRange30.setOnClickListener { selectRange(30_000L) }
+        btnRange60.setOnClickListener { selectRange(60_000L) }
+        btnRange300.setOnClickListener { selectRange(300_000L) }
+        btnGraphPause.setOnClickListener { toggleGraphPause() }
+        btnGraphReset.setOnClickListener { resetGraph() }
+        styleRangeButtons()
+        stylePauseButton()
+    }
+
+    private fun selectRange(ms: Long) {
+        rangeMs = ms
+        graphView.setWindowMs(ms)
+        styleRangeButtons()
+        refreshGraphUi()
+    }
+
+    private fun toggleGraphPause() {
+        graphPaused = !graphPaused
+        graphView.setPaused(graphPaused)
+        stylePauseButton()
+        refreshGraphUi()
+    }
+
+    private fun resetGraph() {
+        graphView.clearSamples()
+        refreshGraphUi()
+    }
+
+    private fun styleRangeButtons() {
+        val ctx = context ?: return
+        val activeBg = ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.royal_blue))
+        val transparent = ColorStateList.valueOf(Color.TRANSPARENT)
+        val blue = ContextCompat.getColor(ctx, R.color.royal_blue)
+        val white = ContextCompat.getColor(ctx, R.color.white)
+        styleToggleButton(btnRange30, rangeMs == 30_000L, activeBg, transparent, blue, white)
+        styleToggleButton(btnRange60, rangeMs == 60_000L, activeBg, transparent, blue, white)
+        styleToggleButton(btnRange300, rangeMs == 300_000L, activeBg, transparent, blue, white)
+    }
+
+    private fun stylePauseButton() {
+        val ctx = context ?: return
+        if (graphPaused) {
+            btnGraphPause.text = "재개"
+            btnGraphPause.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.orange_sim))
+            btnGraphPause.setTextColor(Color.WHITE)
+        } else {
+            btnGraphPause.text = "일시정지"
+            btnGraphPause.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            btnGraphPause.setTextColor(ContextCompat.getColor(ctx, R.color.royal_blue))
+        }
+    }
+
+    private fun styleToggleButton(
+        button: MaterialButton,
+        active: Boolean,
+        activeTint: ColorStateList,
+        inactiveTint: ColorStateList,
+        inactiveText: Int,
+        activeText: Int
+    ) {
+        button.backgroundTintList = if (active) activeTint else inactiveTint
+        button.setTextColor(if (active) activeText else inactiveText)
+    }
+
+    /** 들어온 유효 중량 표본(음수 포함)을 그래프에 기록한다. 과부하(OL)·숫자 없음 프레임은 버린다. */
+    private fun recordGraphSample(frame: Ci200Frame) {
+        if (!isAdded || !::graphView.isInitialized) return
+        val act = activity as? MainActivity ?: return
+        val connected = act.sourceState == "connected" || act.sourceState == "sim"
+        if (!connected) return
+        if (frame.isOverload) return
+        if (!frame.isStable && !frame.isUnstable) return
+        val kg = frame.weightKg?.toDouble() ?: return
+        if (!kg.isFinite()) return
+        graphView.addSample(System.currentTimeMillis(), kg)
+    }
+
+    /** 그래프 통계 줄(최소·최대·현재·표본·경과)을 새로 그린다. */
+    private fun refreshGraphUi() {
+        if (!isAdded || !::graphView.isInitialized) return
+        graphView.setFormat(weightFormat)
+        graphView.tick()
+        val st = graphView.statsNow()
+        val minText = st.min?.let { weightFormat.format(it) } ?: "—"
+        val maxText = st.max?.let { weightFormat.format(it) } ?: "—"
+        val curText = st.current?.let { weightFormat.format(it) } ?: "—"
+        val sb = StringBuilder()
+        sb.append("최소 ").append(minText)
+            .append(" · 최대 ").append(maxText)
+            .append(" · 현재 ").append(curText)
+            .append(" · 표본 ").append(st.count)
+        if (st.count > 0) sb.append(" · ").append(elapsedText(st.elapsedMs))
+        val text = sb.toString()
+        if (tvGraphStats.text.toString() != text) tvGraphStats.text = text
+    }
+
+    private fun elapsedText(ms: Long): String {
+        val totalSec = Math.round(ms / 1000.0).toInt().coerceAtLeast(0)
+        return when {
+            totalSec < 60 -> "${totalSec}초"
+            totalSec % 60 == 0 -> "${totalSec / 60}분"
+            else -> "${totalSec / 60}분 ${totalSec % 60}초"
+        }
+    }
+
     private fun setupWatchers() {
         val watcher = object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -364,130 +393,21 @@ class WeighFragment : Fragment() {
         }
         etWeight1.addTextChangedListener(watcher)
         etWeight2.addTextChangedListener(watcher)
-        etLossKg.addTextChangedListener(watcher)
-        etUnitPrice.addTextChangedListener(watcher)
-    }
-
-    private fun onModeButton(target: Mode) {
-        when (target) {
-            Mode.FIRST -> {
-                resetForm(clearAll = true)
-            }
-            Mode.SECOND -> {
-                if (currentRecord != null) {
-                    mode = Mode.SECOND
-                    updateModeUi()
-                    renderTick()
-                } else {
-                    val plate = etVehicle.text.toString().trim()
-                    val rec = if (plate.isNotEmpty()) db.findWaitingByVehicle(plate) else null
-                    if (rec != null) {
-                        loadSecondWeighing(rec)
-                    } else {
-                        toast("「체류」 탭에서 2차 계량할 차량을 선택하세요.")
-                    }
-                }
-            }
-            Mode.SINGLE -> {
-                currentRecord = null
-                mode = Mode.SINGLE
-                updateModeUi()
-                renderTick()
-            }
-        }
-    }
-
-    private fun toggleManual() {
-        manual = !manual
-        updateManualUi()
-        renderTick()
-    }
-
-    private fun resetForm(clearAll: Boolean) {
-        updating = true
-        if (clearAll) {
-            etVehicle.setText("")
-            etCompany.setText("")
-            etItem.setText("")
-            etCustomer.setText("")
-            etDriver.setText("")
-            etManager.setText("")
-            etLossKg.setText("")
-            etPassengers.setText("")
-            etNote.setText("")
-            etUnitPrice.setText("")
-            etAmount.setText("")
-            setDirection("입고")
-        }
-        etWeight1.setText("")
-        etWeight2.setText("")
-        etNet.setText("")
-        updating = false
-        currentRecord = null
-        manual = false
-        mode = Mode.FIRST
-        updateManualUi()
-        updateModeUi()
-        renderTick()
     }
 
     private fun applySettingsVisibility() {
         if (!isAdded || !::db.isInitialized) return
         val settings = db.getSettings()
-        showPriceCached = db.getBool("show_price", false)
         allowUnstableCached = db.getBool("allow_unstable", true)
         weightFormat = WeightFormatConfig.from(settings)
-        rowPrice.visibility = if (showPriceCached) View.VISIBLE else View.GONE
-    }
-
-    private fun updateManualUi() {
-        val ctx = context ?: return
-        tvManualBadge.visibility = if (manual) View.VISIBLE else View.GONE
-        styleChip(tvManualBadge, R.color.manual_yellow, R.color.black)
-        if (manual) {
-            btnManual.text = "수동 ON"
-            btnManual.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.orange_sim))
-            btnManual.setTextColor(Color.WHITE)
-        } else {
-            btnManual.text = "수동"
-            btnManual.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-            btnManual.setTextColor(ContextCompat.getColor(ctx, R.color.royal_blue))
-        }
-        val bgRes = if (manual) R.drawable.bg_field_manual else R.drawable.bg_field_calc
-        etWeight1.setBackgroundResource(bgRes)
-        etWeight2.setBackgroundResource(bgRes)
-        etWeight1.isEnabled = manual
-        etWeight2.isEnabled = manual
-        etNet.isEnabled = false
     }
 
     private fun updateModeUi() {
-        val ctx = context ?: return
         tvModeChip.text = when (mode) {
             Mode.FIRST -> "1차 대기"
             Mode.SECOND -> "2차 대기"
-            Mode.SINGLE -> "1회"
         }
         styleChip(tvModeChip, R.color.royal_blue_light, R.color.royal_blue)
-
-        val blueTint = ColorStateList.valueOf(ContextCompat.getColor(ctx, R.color.royal_blue))
-        val transparent = ColorStateList.valueOf(Color.TRANSPARENT)
-        val blueText = ContextCompat.getColor(ctx, R.color.royal_blue)
-        styleModeButton(btnFirst, mode == Mode.FIRST, blueTint, transparent, blueText, Color.WHITE)
-        styleModeButton(btnSecond, mode == Mode.SECOND, blueTint, transparent, blueText, Color.WHITE)
-        styleModeButton(btnSingle, mode == Mode.SINGLE, blueTint, transparent, blueText, Color.WHITE)
-    }
-
-    private fun styleModeButton(
-        button: MaterialButton,
-        active: Boolean,
-        activeTint: ColorStateList,
-        inactiveTint: ColorStateList,
-        inactiveText: Int,
-        activeText: Int
-    ) {
-        button.backgroundTintList = if (active) activeTint else inactiveTint
-        button.setTextColor(if (active) activeText else inactiveText)
     }
 
     private fun styleChip(view: TextView, bgColorRes: Int, textColorRes: Int) {
@@ -504,19 +424,18 @@ class WeighFragment : Fragment() {
         if (!isAdded) return
         val w1 = parseNum(etWeight1.text)
         val w2 = parseNum(etWeight2.text)
-        val lossKg = parseNum(etLossKg.text) ?: 0.0
-        val net: Double? = if (w1 == null) null else WeighMath.calcNet(w1, w2 ?: 0.0, 0.0, lossKg).netWeight
+        val net: Double? = if (w1 == null) null else WeighMath.calcNet(w1, w2 ?: 0.0, 0.0, 0.0).netWeight
         updating = true
         etNet.setText(if (net == null) "" else fmtWeight(net))
-        if (showPriceCached) {
-            val price = parseNum(etUnitPrice.text) ?: 0.0
-            val amount = if (net == null) 0L else WeighMath.calcAmount(net, "kg", "kg", price)
-            etAmount.setText(fmtWon(amount.toDouble()))
-        }
         updating = false
     }
 
     private fun renderTick() {
+        renderLiveTick()
+        refreshGraphUi()
+    }
+
+    private fun renderLiveTick() {
         val act = activity as? MainActivity ?: return
         if (!isAdded || !::tvWeight.isInitialized) return
         val frame = pendingFrame ?: act.latestFrame
@@ -552,18 +471,16 @@ class WeighFragment : Fragment() {
                 "error" -> "연결 오류"
                 else -> ""
             }
-            if (!manual) {
-                updating = true
-                if (mode == Mode.SECOND) {
-                    val rec = currentRecord
-                    etWeight1.setText(if (rec != null) fmtWeight(rec.firstWeight) else "")
-                    etWeight2.setText("")
-                } else {
-                    etWeight1.setText("")
-                    etWeight2.setText("")
-                }
-                updating = false
+            updating = true
+            if (mode == Mode.SECOND) {
+                val rec = currentRecord
+                etWeight1.setText(if (rec != null) fmtWeight(rec.firstWeight) else "")
+                etWeight2.setText("")
+            } else {
+                etWeight1.setText("")
+                etWeight2.setText("")
             }
+            updating = false
             recomputeDisplayNet()
             return
         }
@@ -601,25 +518,19 @@ class WeighFragment : Fragment() {
         }
         tvUnit.text = frame.unit.ifEmpty { "kg" }
 
-        if (!manual) {
-            updating = true
-            when (mode) {
-                Mode.FIRST -> {
-                    etWeight1.setText(if (kg != null) fmtWeight(kg) else "")
-                    etWeight2.setText("")
-                }
-                Mode.SECOND -> {
-                    val rec = currentRecord
-                    etWeight1.setText(if (rec != null) fmtWeight(rec.firstWeight) else "")
-                    etWeight2.setText(if (kg != null) fmtWeight(kg) else "")
-                }
-                Mode.SINGLE -> {
-                    etWeight1.setText(if (kg != null) fmtWeight(kg) else "")
-                    etWeight2.setText("")
-                }
+        updating = true
+        when (mode) {
+            Mode.FIRST -> {
+                etWeight1.setText(if (kg != null) fmtWeight(kg) else "")
+                etWeight2.setText("")
             }
-            updating = false
+            Mode.SECOND -> {
+                val rec = currentRecord
+                etWeight1.setText(if (rec != null) fmtWeight(rec.firstWeight) else "")
+                etWeight2.setText(if (kg != null) fmtWeight(kg) else "")
+            }
         }
+        updating = false
         recomputeDisplayNet()
     }
 
@@ -630,229 +541,13 @@ class WeighFragment : Fragment() {
         return t.map { if (it.code < 0x20 || it.code == 0x7F) '?' else it }.joinToString("")
     }
 
-    private fun buildInput(weight: Double, unstable: Boolean): WeighInput {
-        val unitPrice = if (showPriceCached) (parseNum(etUnitPrice.text) ?: 0.0) else 0.0
-        return WeighInput(
-            vehicleNo = etVehicle.text.toString().trim(),
-            weight = weight,
-            companyAffil = etCompany.text.toString().trim(),
-            itemName = etItem.text.toString().trim(),
-            customer = etCustomer.text.toString().trim(),
-            driver = etDriver.text.toString().trim(),
-            manager = etManager.text.toString().trim(),
-            passengers = parseNum(etPassengers.text)?.toInt() ?: 0,
-            direction = selectedDirection(),
-            lossKg = parseNum(etLossKg.text) ?: 0.0,
-            unitPrice = unitPrice,
-            memo = etNote.text.toString().trim(),
-            unstable = unstable,
-            unit = "kg"
-        )
-    }
-
-    private fun onSaveClicked() {
-        val act = activity as? MainActivity ?: return
-        val vehicle = etVehicle.text.toString().trim()
-        val item = etItem.text.toString().trim()
-        val customer = etCustomer.text.toString().trim()
-        if (vehicle.isEmpty()) {
-            toast("차량 번호를 입력하세요.")
-            etVehicle.requestFocus()
-            return
-        }
-        if (item.isEmpty()) {
-            toast("품 명을 입력하세요.")
-            etItem.requestFocus()
-            return
-        }
-        if (customer.isEmpty()) {
-            toast("거 래 처를 입력하세요.")
-            etCustomer.requestFocus()
-            return
-        }
-
-        var weight = 0.0
-        var unstable = false
-        var manualSecond = 0.0
-        var manualTwoWeight = false
-
-        if (manual) {
-            val w1 = parseNum(etWeight1.text)
-            if (w1 == null) {
-                toast("수동 모드: 1차 중량을 입력하세요.")
-                etWeight1.requestFocus()
-                return
-            }
-            manualSecond = parseNum(etWeight2.text) ?: 0.0
-            if (mode == Mode.SECOND) {
-                if (manualSecond == 0.0) {
-                    toast("수동 모드: 2차 중량을 입력하세요.")
-                    etWeight2.requestFocus()
-                    return
-                }
-                weight = manualSecond
-            } else {
-                weight = w1
-                if (mode == Mode.SINGLE && manualSecond > 0.0) manualTwoWeight = true
-            }
-        } else {
-            val frame = pendingFrame ?: act.latestFrame
-            val state = act.sourceState
-            val connected = state == "sim" || state == "connected"
-            if (frame == null || !connected) {
-                toast(
-                    if (state == "listening") "NetEye 접속 대기 중입니다. 수동 입력은 사용할 수 있습니다."
-                    else "저울 연결이 끊겨 있습니다. 수동 입력은 사용할 수 있습니다."
-                )
-                return
-            }
-            if (frame.isOverload) {
-                toast("과부하(OL) 상태에서는 계량할 수 없습니다.")
-                return
-            }
-            if (frame.isUnstable && !allowUnstableCached) {
-                toast("중량 불안정(US) — 안정된 후 계량하세요.")
-                return
-            }
-            if (!frame.isStable && !frame.isUnstable) {
-                toast("계량할 수 없는 상태입니다 (${frame.status})")
-                return
-            }
-            val kg = frame.weightKg
-            if (kg == null) {
-                toast("무게를 읽지 못했습니다.")
-                return
-            }
-            weight = kg.toDouble()
-            unstable = frame.isUnstable
-        }
-
-        when (mode) {
-            Mode.FIRST -> {
-                val existing = db.findWaitingByVehicle(vehicle)
-                if (existing != null) {
-                    MaterialAlertDialogBuilder(requireContext())
-                        .setTitle("2차 계량으로 전환")
-                        .setMessage("$vehicle 차량의 1차 대기 기록이 있습니다.\n2차 계량으로 전환할까요?")
-                        .setPositiveButton("전환") { dialog, _ ->
-                            dialog.dismiss()
-                            loadSecondWeighing(existing)
-                        }
-                        .setNegativeButton("취소", null)
-                        .show()
-                    return
-                }
-                try {
-                    val saved = db.saveFirst(buildInput(weight, unstable))
-                    currentRecord = saved
-                    mode = Mode.SECOND
-                    updateModeUi()
-                    etWeight1.setText(fmtWeight(saved.firstWeight))
-                    toast("1차 계량 저장 — ${saved.ticketNo}" + if (unstable) " (불안정 중량으로 저장됨)" else "")
-                    act.notifyDataChanged()
-                    refreshVehicleAdapter()
-                    renderTick()
-                } catch (e: Exception) {
-                    toast("저장 오류: ${e.message}")
-                }
-            }
-            Mode.SECOND -> {
-                val rec = currentRecord ?: db.findWaitingByVehicle(vehicle)
-                if (rec == null) {
-                    toast("2차 계량할 1차 대기 기록이 없습니다. 먼저 1차 계량하세요.")
-                    return
-                }
-                try {
-                    val updated = db.completeSecond(rec.id, buildInput(weight, unstable), weight)
-                    toast("계량 완료 — 실중량 ${fmtWeight(updated.netWeight)} kg" + if (unstable) " (불안정 중량으로 저장됨)" else "")
-                    afterCompleted(updated, act)
-                } catch (e: Exception) {
-                    toast("저장 오류: ${e.message}")
-                }
-            }
-            Mode.SINGLE -> {
-                try {
-                    val input = buildInput(weight, unstable)
-                    val saved = if (manual && manualTwoWeight) {
-                        val w1 = parseNum(etWeight1.text) ?: weight
-                        db.saveManual(input, w1, manualSecond)
-                    } else {
-                        db.saveSingle(input)
-                    }
-                    toast("계량 완료(1회) — 실중량 ${fmtWeight(saved.netWeight)} kg" + if (unstable) " (불안정 중량으로 저장됨)" else "")
-                    afterCompleted(saved, act)
-                } catch (e: Exception) {
-                    toast("저장 오류: ${e.message}")
-                }
-            }
-        }
-    }
-
-    private fun afterCompleted(rec: Weighing, act: MainActivity) {
-        resetForm(clearAll = true)
-        act.notifyDataChanged()
-        refreshVehicleAdapter()
-        if (db.getBool("auto_print", true)) {
-            MaterialAlertDialogBuilder(requireContext())
-                .setTitle("계량 완료 — ${rec.ticketNo}")
-                .setMessage("${rec.vehicleNo} · 실중량 ${fmtWeight(rec.netWeight)} kg\n계량증명서를 공유하거나 인쇄할까요?")
-                .setPositiveButton("PDF 공유") { dialog, _ ->
-                    dialog.dismiss()
-                    shareSlip(rec)
-                }
-                .setNeutralButton("인쇄") { dialog, _ ->
-                    dialog.dismiss()
-                    printSlip(rec)
-                }
-                .setNegativeButton("닫기", null)
-                .show()
-        }
-    }
-
+    /** 체류 탭에서 1차 대기 차량을 골라 2차 계량 대기로 불러온다 (1차 중량 고정, 2차·실중량 실시간 표시). */
     fun loadSecondWeighing(rec: Weighing) {
-        if (!isAdded || !::etVehicle.isInitialized) return
+        if (!isAdded || !::etWeight1.isInitialized) return
         currentRecord = rec
         mode = Mode.SECOND
-        manual = false
-        updating = true
-        etVehicle.setText(rec.vehicleNo)
-        etCompany.setText(rec.companyAffil)
-        etItem.setText(rec.itemName)
-        etCustomer.setText(rec.customer)
-        etDriver.setText(rec.driver)
-        etManager.setText(rec.manager)
-        etPassengers.setText(if (rec.passengers > 0) rec.passengers.toString() else "")
-        etLossKg.setText(if (rec.lossKg > 0.0) fmtWeight(rec.lossKg) else "")
-        etNote.setText(rec.memo)
-        etUnitPrice.setText(if (showPriceCached && rec.unitPrice > 0.0) fmtPrice(rec.unitPrice) else "")
-        setDirection(rec.direction)
-        etWeight1.setText(fmtWeight(rec.firstWeight))
-        etWeight2.setText("")
-        etNet.setText("")
-        updating = false
-        updateManualUi()
         updateModeUi()
         renderTick()
-    }
-
-    private fun shareSlip(rec: Weighing) {
-        try {
-            val ctx = requireContext()
-            val file = SlipPdfGenerator.generate(ctx, rec, db.getSettings(), showPriceCached)
-            SlipPdfGenerator.sharePdf(ctx, file, "계량증명서_${rec.ticketNo}")
-        } catch (e: Exception) {
-            toast("계량증명서 생성 오류: ${e.message}")
-        }
-    }
-
-    private fun printSlip(rec: Weighing) {
-        try {
-            val ctx = requireContext()
-            val file = SlipPdfGenerator.generate(ctx, rec, db.getSettings(), showPriceCached)
-            SlipPdfGenerator.printPdf(ctx, file, "계량증명서_${rec.ticketNo}")
-        } catch (e: Exception) {
-            toast("계량증명서 생성 오류: ${e.message}")
-        }
     }
 
     private fun toast(message: String) {
@@ -869,13 +564,5 @@ class WeighFragment : Fragment() {
 
     private fun fmtWeight(v: Double): String {
         return weightFormat.format(v)
-    }
-
-    private fun fmtPrice(v: Double): String {
-        return DecimalFormat("#,##0.###", DecimalFormatSymbols(Locale.US)).format(v)
-    }
-
-    private fun fmtWon(v: Double): String {
-        return DecimalFormat("#,##0", DecimalFormatSymbols(Locale.US)).format(v)
     }
 }
