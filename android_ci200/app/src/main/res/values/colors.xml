@@ -33,4 +33,7 @@
     <color name="orange_sim">#D97706</color>
     <color name="gray_conn">#6B7280</color>
     <color name="red_conn">#B91C1C</color>
+    <color name="console_bg">#0D1117</color>
+    <color name="console_text">#B9F6CA</color>
+    <color name="ip_box_bg">#E3F2FD</color>
 </resources>

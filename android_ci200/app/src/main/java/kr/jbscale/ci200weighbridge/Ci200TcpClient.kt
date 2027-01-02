@@ -7,11 +7,11 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * RS-232 <-> Wi-Fi 컨버터(USR-TCP232 / WIZnet / Elfin-EW11 등)의 TCP 서버에 접속해
- * CI-200 22바이트 프레임을 읽는 TCP 클라이언트.
+ * RS-232 <-> Wi-Fi 컨버터(USR-TCP232 / WIZnet / Elfin-EW11 / NetEye S4101WD 등)가
+ * TCP **서버(Server)** 모드일 때, 그 host:port 로 직접 접속해 CI-200 22바이트 프레임을 읽는 TCP 클라이언트.
  *
  * - 백그라운드 스레드에서 host:port 로 연결, 끊기면 2초 후 자동 재연결.
- * - 콜백(onFrame/onState)은 백그라운드 스레드에서 호출된다 — UI 에서는 main Handler 로 넘겨 쓴다.
+ * - 콜백(onFrame/onState/onEvent/onPeer/onRaw)은 백그라운드 스레드에서 호출된다 — UI 에서는 main Handler 로 넘겨 쓴다.
  * - onState 상태값: "connecting" / "connected" / "reconnecting" / "disconnected"
  */
 class Ci200TcpClient(
@@ -19,8 +19,11 @@ class Ci200TcpClient(
     private val port: Int,
     private val onFrame: (Ci200Frame) -> Unit,
     private val onState: (String) -> Unit,
-    private val connectTimeoutMs: Int = 3000,
-    private val reconnectDelayMs: Long = 2000L
+    private val connectTimeoutMs: Int = 4000,
+    private val reconnectDelayMs: Long = 2000L,
+    private val onEvent: (String) -> Unit = {},
+    private val onPeer: (String) -> Unit = {},
+    private val onRaw: (ByteArray) -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
@@ -49,7 +52,7 @@ class Ci200TcpClient(
         }
         val t = thread
         thread = null
-        if (t != null) {
+        if (t != null && t !== Thread.currentThread()) {
             t.interrupt()
             try {
                 t.join(500L)
@@ -65,6 +68,7 @@ class Ci200TcpClient(
         val buffer = Ci200FrameBuffer()
         while (running.get()) {
             onState("connecting")
+            onEvent("클라이언트 연결 시도 $host:$port")
             val s = Socket()
             try {
                 socket = s
@@ -72,7 +76,9 @@ class Ci200TcpClient(
                 s.tcpNoDelay = true
                 s.soTimeout = 1000
                 buffer.clear()
+                onPeer(host)
                 onState("connected")
+                onEvent("서버 연결됨 $host:$port")
                 val input = s.getInputStream()
                 val chunk = ByteArray(256)
                 while (running.get()) {
@@ -84,6 +90,11 @@ class Ci200TcpClient(
                     if (n < 0) break
                     if (n == 0) continue
                     val data = chunk.copyOfRange(0, n)
+                    try {
+                        onRaw(data)
+                    } catch (e: Exception) {
+                        // 모니터 콜백 오류는 연결 루프를 끊지 않는다
+                    }
                     val frames = buffer.feed(data)
                     for (raw in frames) {
                         val frame = Ci200Protocol.tryParse(raw)
@@ -96,8 +107,13 @@ class Ci200TcpClient(
                         }
                     }
                 }
+                if (running.get()) onEvent("연결 해제 ($host:$port)")
             } catch (e: Exception) {
                 // 연결 실패/끊김 -> 아래에서 재연결
+                if (running.get()) {
+                    val msg = e.message ?: e.javaClass.simpleName
+                    onEvent("오류: $msg")
+                }
             } finally {
                 try {
                     s.close()
@@ -105,6 +121,7 @@ class Ci200TcpClient(
                     // 무시
                 }
                 if (socket === s) socket = null
+                onPeer("")
             }
             if (!running.get()) break
             onState("reconnecting")

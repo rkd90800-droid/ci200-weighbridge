@@ -17,17 +17,111 @@
         <!-- Wi-Fi 컨버터 -->
         <TextView
             style="@style/SectionTitle"
-            android:text="Wi-Fi 컨버터 (CI-200)" />
+            android:text="Wi-Fi 컨버터 (CI-200 / NetEye S4101WD)" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="RS-232 ↔ Wi-Fi 컨버터(USR-TCP232, WIZnet, Elfin-EW11 등)의 IP 주소와 포트(기본 4001)를 입력하세요. 시뮬레이터 모드를 끄면 이 주소로 자동 연결합니다."
+            android:text="NetEye S4101WD 는 보통 Client 모드(Serial Gateway)로 폰의 TCP 서버(포트 4001)에 접속합니다. 아래에서 연결 방식을 고르세요 — 서버: 폰이 받을 때 / 클라이언트: 폰이 직접 접속할 때."
             android:textColor="@color/text_gray"
             android:textSize="11sp" />
 
+        <TextView
+            style="@style/FieldLabel"
+            android:text="TCP 연결 방식" />
+
+        <RadioGroup
+            android:id="@+id/rgTcpMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/rbModeServer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="TCP 서버 — 수신 대기 (NetEye가 Client 모드일 때 · 기본)"
+                android:textColor="@color/text_dark"
+                android:textSize="13sp" />
+
+            <RadioButton
+                android:id="@+id/rbModeClient"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="TCP 클라이언트 — 직접 접속 (NetEye가 Server 모드일 때)"
+                android:textColor="@color/text_dark"
+                android:textSize="13sp" />
+        </RadioGroup>
+
+        <!-- 내 폰 IP -->
         <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@color/ip_box_bg"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="10dp"
+            android:paddingTop="4dp"
+            android:paddingRight="4dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:id="@+id/tvMyIp"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="내 폰 IP: 확인 중…"
+                android:textColor="@color/text_dark"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnRefreshIp"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:text="새로고침"
+                android:textColor="@color/royal_blue"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvIpHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:text="NetEye 설정의 Client Mode Target(Server) IP 에 위 내 폰 IP 를 입력하세요."
+            android:textColor="@color/text_gray"
+            android:textSize="11sp" />
+
+        <!-- 서버 모드: 수신 대기 포트 -->
+        <LinearLayout
+            android:id="@+id/rowListenPort"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/FieldLabel"
+                android:text="수신 대기 포트 (폰이 여는 포트 · NetEye Target Port)" />
+
+            <EditText
+                android:id="@+id/etListenPort"
+                style="@style/FieldInput"
+                android:hint="4001"
+                android:imeOptions="actionDone"
+                android:importantForAutofill="no"
+                android:inputType="number" />
+        </LinearLayout>
+
+        <!-- 클라이언트 모드: 접속할 NetEye 주소 -->
+        <LinearLayout
+            android:id="@+id/rowClientTarget"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal">
@@ -41,12 +135,12 @@
 
                 <TextView
                     style="@style/FieldLabel"
-                    android:text="IP 주소" />
+                    android:text="NetEye WAN IP (직접 접속)" />
 
                 <EditText
                     android:id="@+id/etHost"
                     style="@style/FieldInput"
-                    android:hint="192.168.1.100"
+                    android:hint="10.11.105.123"
                     android:imeOptions="actionNext"
                     android:importantForAutofill="no"
                     android:inputType="text" />
@@ -61,12 +155,12 @@
 
                 <TextView
                     style="@style/FieldLabel"
-                    android:text="포트" />
+                    android:text="Listen Port" />
 
                 <EditText
                     android:id="@+id/etPort"
                     style="@style/FieldInput"
-                    android:hint="4001"
+                    android:hint="5051"
                     android:imeOptions="actionDone"
                     android:importantForAutofill="no"
                     android:inputType="number" />
@@ -95,7 +189,7 @@
                 android:layout_height="44dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:text="연결"
+                android:text="Wi-Fi 연결"
                 android:textColor="@color/white"
                 android:textSize="13sp"
                 app:backgroundTint="@color/royal_blue" />
@@ -110,6 +204,62 @@
                 android:textColor="@color/text_gray"
                 android:textSize="12sp" />
         </LinearLayout>
+
+        <!-- 수신 모니터 (원시 데이터) -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="수신 모니터 (원시 데이터 ASCII + HEX)"
+                android:textColor="@color/royal_blue"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnClearLog"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:text="로그 지우기"
+                android:textColor="@color/royal_blue"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvMonitorSummary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="마지막 수신: 없음 · 프레임 0"
+            android:textColor="@color/text_gray"
+            android:textSize="11sp" />
+
+        <ScrollView
+            android:id="@+id/svMonitorLog"
+            android:layout_width="match_parent"
+            android:layout_height="210dp"
+            android:layout_marginTop="4dp"
+            android:background="@color/console_bg"
+            android:padding="8dp">
+
+            <TextView
+                android:id="@+id/tvMonitorLog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="(아직 수신된 데이터가 없습니다)"
+                android:textColor="@color/console_text"
+                android:textSize="9.5sp" />
+        </ScrollView>
 
         <!-- 동작 설정 -->
         <TextView

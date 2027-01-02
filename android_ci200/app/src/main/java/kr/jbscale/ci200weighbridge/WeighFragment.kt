@@ -412,6 +412,9 @@ class WeighFragment : Fragment() {
             if (state == "disconnected" || state == "error") {
                 styleChip(tvStatusChip, R.color.chip_red_bg, R.color.chip_red_text)
                 tvStatusChip.text = "연결 끊김"
+            } else if (state == "listening") {
+                styleChip(tvStatusChip, R.color.chip_gray_bg, R.color.chip_gray_text)
+                tvStatusChip.text = "대기 중"
             } else {
                 styleChip(tvStatusChip, R.color.chip_gray_bg, R.color.chip_gray_text)
                 tvStatusChip.text = "연결 중"
@@ -419,6 +422,7 @@ class WeighFragment : Fragment() {
             tvStateInfo.text = when (state) {
                 "connecting" -> "연결 중..."
                 "reconnecting" -> "재연결 중..."
+                "listening" -> "NetEye 접속 대기 중 · 포트 ${act.activeListenPort}"
                 "disconnected" -> "저울 연결이 끊겨 있습니다"
                 "error" -> "연결 오류"
                 else -> ""
@@ -557,7 +561,10 @@ class WeighFragment : Fragment() {
             val state = act.sourceState
             val connected = state == "sim" || state == "connected"
             if (frame == null || !connected) {
-                toast("저울 연결이 끊겨 있습니다. 수동 입력은 사용할 수 있습니다.")
+                toast(
+                    if (state == "listening") "NetEye 접속 대기 중입니다. 수동 입력은 사용할 수 있습니다."
+                    else "저울 연결이 끊겨 있습니다. 수동 입력은 사용할 수 있습니다."
+                )
                 return
             }
             if (frame.isOverload) {

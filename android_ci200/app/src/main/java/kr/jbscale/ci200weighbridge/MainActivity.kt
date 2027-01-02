@@ -9,6 +9,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
+
+data class MonitorEntry(val time: String, val text: String)
 
 class MainActivity : AppCompatActivity() {
 
@@ -26,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameListeners = ArrayList<(Ci200Frame) -> Unit>()
     private val stateListeners = ArrayList<(String) -> Unit>()
+    private val monitorListeners = ArrayList<() -> Unit>()
 
     @Volatile
     var latestFrame: Ci200Frame? = null
@@ -34,12 +41,38 @@ class MainActivity : AppCompatActivity() {
     var sourceState: String = "disconnected"
         private set
 
+    /** 서버 모드에서 접속한 클라이언트 IP (없으면 ""). */
+    var sourcePeer: String = ""
+        private set
+
     var isSimMode: Boolean = true
+        private set
+
+    /** true = 폰이 TCP 서버(수신 대기), false = 폰이 TCP 클라이언트(직접 접속). */
+    var isTcpServerMode: Boolean = true
+        private set
+
+    var activeListenPort: Int = 4001
+        private set
+    var activeHost: String = "10.11.105.123"
+        private set
+    var activePort: Int = 5051
         private set
 
     private var simulator: Ci200Simulator? = null
     private var tcpClient: Ci200TcpClient? = null
+    private var tcpServer: Ci200TcpServer? = null
     private var sourceGen = 0
+
+    // ------------------------------------------------------------------
+    // 수신 모니터 (설정 화면 콘솔)
+    // ------------------------------------------------------------------
+    private val monitorEntries = ArrayDeque<MonitorEntry>()
+    private val monitorTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
+    private var lastRxMillis: Long = 0L
+    private var lastRxSize: Int = 0
+    private var totalRxBytes: Long = 0L
+    private var frameCountTotal: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,33 +162,126 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------------------
-    // CI-200 데이터 소스 (시뮬레이터 또는 Wi-Fi TCP)
+    // 수신 모니터 API
+    // ------------------------------------------------------------------
+    fun addMonitorListener(l: () -> Unit) {
+        if (!monitorListeners.contains(l)) monitorListeners.add(l)
+    }
+
+    fun removeMonitorListener(l: () -> Unit) {
+        monitorListeners.remove(l)
+    }
+
+    fun monitorSnapshot(): List<MonitorEntry> = ArrayList(monitorEntries)
+
+    fun monitorLastRxText(): String {
+        if (lastRxMillis <= 0L) return "마지막 수신: 없음 · 프레임 0"
+        val t = monitorTimeFormat.format(Date(lastRxMillis))
+        return "마지막 수신: $t · ${lastRxSize}B (총 ${totalRxBytes}B · 프레임 $frameCountTotal)"
+    }
+
+    fun clearMonitor() {
+        monitorEntries.clear()
+        lastRxMillis = 0L
+        lastRxSize = 0
+        totalRxBytes = 0L
+        frameCountTotal = 0L
+        notifyMonitor()
+    }
+
+    private fun notifyMonitor() {
+        for (l in ArrayList(monitorListeners)) {
+            try {
+                l()
+            } catch (e: Exception) {
+                // 리스너 오류 무시
+            }
+        }
+    }
+
+    private fun appendMonitor(text: String) {
+        monitorEntries.addLast(MonitorEntry(monitorTimeFormat.format(Date()), text))
+        while (monitorEntries.size > MONITOR_MAX_ENTRIES) monitorEntries.removeFirst()
+    }
+
+    private fun appendEvent(text: String) {
+        appendMonitor(text)
+        notifyMonitor()
+    }
+
+    private fun appendRaw(data: ByteArray) {
+        lastRxMillis = System.currentTimeMillis()
+        lastRxSize = data.size
+        totalRxBytes += data.size
+        appendMonitor(formatRawLine(data))
+        notifyMonitor()
+    }
+
+    private fun formatRawLine(data: ByteArray): String {
+        val asciiMax = minOf(data.size, 64)
+        val ascii = StringBuilder()
+        for (i in 0 until asciiMax) {
+            val v = data[i].toInt() and 0xFF
+            if (v in 0x20..0x7E) ascii.append(v.toChar()) else ascii.append('.')
+        }
+        if (data.size > asciiMax) ascii.append("…")
+        val hexMax = minOf(data.size, 32)
+        val hex = StringBuilder()
+        for (i in 0 until hexMax) {
+            if (i > 0) hex.append(' ')
+            hex.append(String.format(Locale.US, "%02X", data[i].toInt() and 0xFF))
+        }
+        if (data.size > hexMax) hex.append(" …")
+        return "RX ${data.size}B | $ascii | $hex"
+    }
+
+    // ------------------------------------------------------------------
+    // CI-200 데이터 소스 (시뮬레이터 / TCP 서버(수신 대기) / TCP 클라이언트(직접 접속))
     // ------------------------------------------------------------------
     fun restartSource() {
         val s = db.getSettings()
         isSimMode = s["sim_mode"] == "1"
-        val host = (s["tcp_host"] ?: "192.168.1.100").trim().ifEmpty { "192.168.1.100" }
-        val port = (s["tcp_port"] ?: "4001").trim().toIntOrNull() ?: 4001
+        val mode = (s["tcp_mode"] ?: "SERVER").trim().uppercase(Locale.US)
+        isTcpServerMode = mode != "CLIENT"
+        activeListenPort = (s["tcp_listen_port"] ?: "4001").trim().toIntOrNull()?.coerceIn(1, 65535) ?: 4001
+        activeHost = (s["tcp_host"] ?: "10.11.105.123").trim().ifEmpty { "10.11.105.123" }
+        activePort = (s["tcp_port"] ?: "5051").trim().toIntOrNull()?.coerceIn(1, 65535) ?: 5051
 
         sourceGen++
         val gen = sourceGen
         stopSourcesOnly()
         latestFrame = null
+        sourcePeer = ""
         setSourceState("connecting")
 
         if (isSimMode) {
+            appendEvent("시뮬레이터 시작")
             val sim = Ci200Simulator(
                 onFrame = { frame -> onFrameFromSource(gen, frame) },
                 onState = { state -> onStateFromSource(gen, state) }
             )
             simulator = sim
             sim.start()
+        } else if (isTcpServerMode) {
+            val server = Ci200TcpServer(
+                port = activeListenPort,
+                onFrame = { frame -> onFrameFromSource(gen, frame) },
+                onState = { state -> onStateFromSource(gen, state) },
+                onEvent = { text -> onEventFromSource(gen, text) },
+                onPeer = { peer -> onPeerFromSource(gen, peer) },
+                onRaw = { data -> onRawFromSource(gen, data) }
+            )
+            tcpServer = server
+            server.start()
         } else {
             val client = Ci200TcpClient(
-                host = host,
-                port = port,
+                host = activeHost,
+                port = activePort,
                 onFrame = { frame -> onFrameFromSource(gen, frame) },
-                onState = { state -> onStateFromSource(gen, state) }
+                onState = { state -> onStateFromSource(gen, state) },
+                onEvent = { text -> onEventFromSource(gen, text) },
+                onPeer = { peer -> onPeerFromSource(gen, peer) },
+                onRaw = { data -> onRawFromSource(gen, data) }
             )
             tcpClient = client
             client.start()
@@ -166,6 +292,8 @@ class MainActivity : AppCompatActivity() {
         sourceGen++
         stopSourcesOnly()
         latestFrame = null
+        sourcePeer = ""
+        appendEvent("연결 정지")
         setSourceState("disconnected")
     }
 
@@ -173,15 +301,20 @@ class MainActivity : AppCompatActivity() {
         val sim = simulator
         simulator = null
         sim?.stop()
-        val tcp = tcpClient
+        val client = tcpClient
         tcpClient = null
-        tcp?.stop()
+        client?.stop()
+        val server = tcpServer
+        tcpServer = null
+        server?.stop()
     }
 
     private fun onFrameFromSource(gen: Int, frame: Ci200Frame) {
         mainHandler.post {
             if (gen != sourceGen) return@post
             latestFrame = frame
+            frameCountTotal++
+            notifyMonitor()
             for (l in ArrayList(frameListeners)) l(frame)
         }
     }
@@ -190,6 +323,28 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post {
             if (gen != sourceGen) return@post
             setSourceState(state)
+        }
+    }
+
+    private fun onPeerFromSource(gen: Int, peer: String) {
+        mainHandler.post {
+            if (gen != sourceGen) return@post
+            sourcePeer = peer
+            updatePill(sourceState)
+        }
+    }
+
+    private fun onEventFromSource(gen: Int, text: String) {
+        mainHandler.post {
+            if (gen != sourceGen) return@post
+            appendEvent(text)
+        }
+    }
+
+    private fun onRawFromSource(gen: Int, data: ByteArray) {
+        mainHandler.post {
+            if (gen != sourceGen) return@post
+            appendRaw(data)
         }
     }
 
@@ -207,8 +362,16 @@ class MainActivity : AppCompatActivity() {
                 text = "SIM"
                 colorRes = R.color.orange_sim
             }
+            "listening" -> {
+                text = "대기 :$activeListenPort"
+                colorRes = R.color.gray_conn
+            }
             "connected" -> {
-                text = "Wi-Fi 연결됨"
+                if (!isSimMode && isTcpServerMode) {
+                    text = if (sourcePeer.isNotEmpty()) "수신됨 ($sourcePeer)" else "수신됨"
+                } else {
+                    text = "Wi-Fi 연결됨"
+                }
                 colorRes = R.color.green_ok
             }
             "connecting", "reconnecting" -> {
@@ -241,5 +404,9 @@ class MainActivity : AppCompatActivity() {
         stopSourcesOnly()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
+    }
+
+    companion object {
+        private const val MONITOR_MAX_ENTRIES = 150
     }
 }

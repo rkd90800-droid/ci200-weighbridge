@@ -5,7 +5,7 @@ PC 없이 **안드로이드 폰에서 바로** CAS CI-200 계근대 인디케이
 Windows 용 `ci200_weighbridge`(계량 관리 V8.0)와 같은 DB 스키마·계산·화면 구성을 따릅니다.
 
 - 패키지 ID: `kr.jbscale.ci200weighbridge`
-- 앱 이름: `계량 관리 V8.0` / 버전 `1.0.0`
+- 앱 이름: `계량 관리 V8.0` / 버전 `1.0.1` (versionCode 2)
 - 최소 사양: Android 8.0(API 26) 이상, targetSdk 34
 - 사용 권한: `INTERNET`, `ACCESS_NETWORK_STATE` (로컬 Wi-Fi TCP 소켓만 사용)
 
@@ -20,26 +20,28 @@ android_ci200/
       ├─ main/AndroidManifest.xml
       ├─ main/java/kr/jbscale/ci200weighbridge/
       │   ├─ Ci200Protocol.kt      22바이트 CAS 프레임 파서·인코더·스트림 버퍼 (Device ID 0x2C/0x0A 안전)
-      │   ├─ Ci200TcpClient.kt     host:port TCP 클라이언트 (자동 재연결 2초)
+      │   ├─ Ci200TcpClient.kt     host:port TCP 클라이언트 (NetEye가 Server 모드일 때 · 자동 재연결 2초)
+      │   ├─ Ci200TcpServer.kt     TCP 서버 수신 대기 (NetEye S4101WD가 Client 모드일 때 · 기본 포트 4001 · 재접속 교체)
+      │   ├─ NetworkUtils.kt        폰의 현재 Wi-Fi IPv4 주소 읽기 (NetEye Target IP 입력용)
       │   ├─ Ci200Simulator.kt     저울 없이 시험하는 내장 시뮬레이터 (0→상승 US→안정 ST→하강)
       │   ├─ WeighMath.kt          실중량·감량(kg/%)·금액 계산 (순수 Kotlin)
       │   ├─ WeighbridgeDb.kt      SQLiteOpenHelper — weighings / vehicles / settings
       │   ├─ SlipPdfGenerator.kt   A4 가로 3연식 계량증명서 PDF + 공유/인쇄
       │   ├─ CsvExporter.kt        완료 내역 CSV(UTF-8 BOM) 공유
-      │   ├─ MainActivity.kt       헤더·하단 4탭·CI-200 소스(시뮬레이터/TCP) 관리
+      │   ├─ MainActivity.kt       헤더·하단 4탭·CI-200 소스(시뮬레이터/TCP 서버/TCP 클라이언트)·수신 모니터 관리
       │   ├─ WeighFragment.kt      계량 탭 (LED 판·3단 중량판·입력 폼·1차/2차/1회/수동/저장/초기화)
       │   ├─ WaitingFragment.kt    체류 탭 (1차 대기 차량 → 2차 진행/삭제)
       │   ├─ DoneFragment.kt       완료 탭 (검색·CSV 공유·증명서 PDF/인쇄·2차→1차·삭제)
-      │   ├─ SettingsFragment.kt   설정 탭 (Wi-Fi IP/포트·시뮬레이터·옵션·회사정보·차량등록 관리)
+      │   ├─ SettingsFragment.kt   설정 탭 (TCP 서버/클라이언트·내 폰 IP·수신 모니터·옵션·회사정보·차량등록 관리)
       │   ├─ WaitingAdapter.kt / DoneAdapter.kt / VehicleAdapter.kt
       ├─ main/res/                 layout · values · drawable · menu · xml(file_paths) · mipmap(adaptive icon)
-      └─ test/java/.../Ci200ParserTest.kt   15개 단위 테스트
+      └─ test/java/.../Ci200ParserTest.kt   20개 단위 테스트
 ```
 
 ## 2. 화면 사용법
 
 ### 상단 헤더 / 하단 4탭
-- 헤더: `계량 관리 V8.0`(노란 글씨) + 연결 pill (`SIM` / `Wi-Fi 연결됨` / `연결 중…` / `끊김`)
+- 헤더: `계량 관리 V8.0`(노란 글씨) + 연결 pill (`SIM` / `대기 :4001` / `수신됨 (IP)` / `Wi-Fi 연결됨` / `연결 중…` / `연결 실패` / `끊김`)
 - 탭: **계량** · **체류** · **완료** · **설정**
 
 ### 계량 탭
@@ -64,17 +66,21 @@ android_ci200/
 - 항목 누름 → `계량증명서 PDF 공유` / `계량증명서 인쇄` / `2차→1차 복귀` / `삭제`.
 
 ### 설정 탭
-- **Wi-Fi 컨버터**: `IP 주소`(기본 `192.168.1.100`) · `포트`(기본 `4001`) · `시뮬레이터 모드`(기본 ON) · `연결/연결 해제` 버튼 + 실시간 상태.
+- **Wi-Fi 컨버터**: `TCP 연결 방식` 라디오 — **TCP 서버(수신 대기, 기본 · 포트 4001)** / **TCP 클라이언트(직접 접속 · `10.11.105.123:5051`)** · `내 폰 IP` 표시(새로고침) · `수신 대기 포트` 또는 NetEye `WAN IP`/`Listen Port` · `시뮬레이터 모드`(신규 설치 기본 ON) · `Wi-Fi 연결`/`연결 해제` 버튼 + 실시간 상태.
+- **수신 모니터**: 검정 모노스페이스 콘솔에 연결 이벤트(`서버 시작 :4001`, `클라이언트 접속 IP`, `연결 해제`, `오류: …`)와 마지막 수신 크기·시각, 원시 바이트 ASCII + HEX(최근 25줄)를 표시. `로그 지우기` 버튼.
+- 시뮬레이터가 켜져 있을 때 `Wi-Fi 연결`을 누르면 시뮬레이터를 자동으로 끄고(`sim_mode=0` 저장) 곧바로 Wi-Fi(TCP 서버/클라이언트)를 시작합니다.
 - **동작 설정**: `불안정(US) 상태에서도 계량 허용`(기본 ON) · `차량번호 클릭 시 저장 목록 자동 표시`(기본 ON) · `단가·금액 표시`(기본 OFF) · `계량 완료 시 증명서 공유/인쇄 묻기`(기본 ON).
 - **회사 정보**: 상호 · TEL · FAX · 주소 · 전표 접두어(기본 `W`) → 계량증명서에 표시.
 - **차량등록 관리**: 차량 추가·수정·삭제 (차량번호·소속회사·품명·거래처·운전자·담당자·공차중량·탑승인원·입/출구분·비고).
 
-## 3. Wi-Fi 컨버터 연결
+## 3. Wi-Fi 컨버터 연결 (NetEye S4101WD 포함)
 
 - CI-200 RS-232C 설정은 Windows 용과 동일: `F26=00`, `F27=0`(8N1), `F28=4`(9600bps), `F29=1`, `F30=0`(22바이트 CAS), `F31=1`(연속 전송).
-- RS-232 ↔ Wi-Fi 컨버터(USR-TCP232 / WIZnet / Elfin-EW11 등)를 폰과 같은 Wi-Fi 공유기에 연결하고, 컨버터의 **TCP 서버 모드 IP·포트(기본 4001)** 를 설정 탭에 입력 → `시뮬레이터 모드`를 끄거나 `설정 저장`.
-- 앱은 컨버터의 TCP 포트로 접속해 바이트를 읽고, CR LF(0x0D 0x0A) 쌍으로만 프레임을 가른 뒤 고정 위치로 해석합니다(Device ID가 `0x2C`(,)나 `0x0A`여도 안전).
-- 연결이 끊기면 2초 간격으로 자동 재연결합니다.
+- NetEye S4101WD 실측값: Serial `9600 / 8 / 1 / None / Serial Gateway`, WAN `10.11.105.123`, Client Mode Target `10.11.105.128:4001`, Server Mode Listen Port `5051`.
+- **기본(서버 모드)**: 폰이 `0.0.0.0:4001` 에서 수신 대기합니다. 폰 설정 화면의 `내 폰 IP` 를 NetEye S4101WD 의 `Client Mode Target(Server) IP` 에 입력하고 `Target Port` 를 `4001` 로 두면 NetEye 가 접속합니다(`Mode=Client`). 새 연결이 오면 옛 연결을 정리하고 교체하며, 끊기면 다시 대기 상태로 돌아갑니다.
+- **클라이언트 모드**: NetEye 를 `Server` 모드(Listen Port 5051)로 바꾼 경우 설정에서 `TCP 클라이언트`를 고릅니다. 기본값 `10.11.105.123:5051` 로 접속하며 끊기면 2초 간격으로 자동 재연결합니다.
+- 어느 모드든 CR LF(0x0D 0x0A) 쌍으로만 프레임을 가르고 고정 위치로 해석합니다(Device ID `0x2C`/`0x0A`, Lamp `0xC4` 같은 비-ASCII 바이트 안전). NetEye 가 패킷을 8바이트 + 14바이트로 쪼개 보내도 그대로 이어 붙여 파싱합니다.
+- 수신이 안 되면 설정 탭의 `수신 모니터`에서 ASCII/HEX 원시 데이터가 들어오는지 바로 확인할 수 있습니다.
 
 ## 4. 계량증명서 (A4 가로 3연식 PDF)
 
@@ -103,13 +109,16 @@ GitHub Actions: 저장소 루트의 `build-android.workflow.yml` 을
 JDK 17 + Android SDK 34 + Gradle 8.7 로 `testDebugUnitTest assembleDebug` 를 돌리고
 `CI200_Weighbridge.apk`(debug 서명 → 폰에 바로 설치 가능)를 아티팩트 `CI200_Weighbridge-android-apk` 로 올립니다.
 
-### 단위 테스트 (`Ci200ParserTest.kt`, 15개)
+### 단위 테스트 (`Ci200ParserTest.kt`, 20개)
 - 22바이트 정상(ST)/불안정(US)/과부하(OL) 프레임, 음수 무게
 - Device ID `0x2C`(,) · `0x0A`(LF) 프레임, 21바이트 변형(공백 구분자 없음)
 - 1바이트씩 조각난 TCP 청크, CR/LF 경계 분할, 쓰레기 앞바이트 재동기화
 - 톤(t) 단위 kg 환산, Lamp 비트 해석, 잘못된 헤더 거부
 - 실중량·감량(kg/%·0 하한) 계산, kg/t 단가 금액 계산
 - 실제 loopback TCP 서버로 `Ci200TcpClient` 접속·조각 수신·파싱
+- **실제 NetEye S4101WD + CI-200 캡처 프레임** `53 54 2C 47 53 2C 00 C4 2C 20 20 20 20 30 2E 32 34 20 6B 67 0D 0A` (`ST,GS,\x00\xC4,    0.24 kg`) 통째·8+14바이트 분할 파싱
+- `Ci200TcpServer` loopback: 실제 분할 프레임 수신, 연결 해제 후 `listening` 복귀, 재접속, 옛 클라이언트 교체, `stop()` 후 포트 반환
+- `NetworkUtils` Wi-Fi IP 선택·오프라인 안전 동작
 
 ## 7. 알려진 한계
 

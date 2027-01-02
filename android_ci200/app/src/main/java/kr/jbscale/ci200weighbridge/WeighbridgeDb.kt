@@ -155,6 +155,62 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
         // v1 최초 버전. 이후 스키마 변경 시 여기에 ALTER TABLE 마이그레이션을 추가한다.
     }
 
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        migrateSettingsV2(db)
+    }
+
+    /**
+     * v1(클라이언트 전용, 192.168.1.100:4001) → v2(서버/클라이언트 겸용, NetEye S4101WD 기본값).
+     * 이미 새 값으로 바꾼 사용자는 건드리지 않고, 옛 기본값 그대로인 경우에만 새 기본값으로 옮긴다.
+     */
+    private fun migrateSettingsV2(db: SQLiteDatabase) {
+        try {
+            val schema = db.rawQuery("SELECT value FROM settings WHERE key=?", arrayOf("settings_schema")).use { c ->
+                if (c.moveToFirst()) c.getString(0) ?: "" else ""
+            }
+            if (schema == "2") return
+            db.beginTransaction()
+            try {
+                val oldHost = getRawSetting(db, "tcp_host")
+                val oldPort = getRawSetting(db, "tcp_port")
+                if (getRawSetting(db, "tcp_mode") == null) {
+                    putRawSetting(db, "tcp_mode", "SERVER")
+                }
+                if (getRawSetting(db, "tcp_listen_port") == null) {
+                    putRawSetting(db, "tcp_listen_port", "4001")
+                }
+                // v1 기본값(192.168.1.100:4001)이면 사용자가 주소를 입력한 적이 없으므로 NetEye 기본값으로 채운다
+                if (oldHost == null || oldHost.isEmpty() || oldHost == "192.168.1.100") {
+                    putRawSetting(db, "tcp_host", "10.11.105.123")
+                }
+                if (oldPort == null || oldPort.isEmpty() || (oldPort == "4001" && oldHost == "192.168.1.100")) {
+                    putRawSetting(db, "tcp_port", "5051")
+                }
+                putRawSetting(db, "settings_schema", "2")
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        } catch (e: Exception) {
+            // 설정 마이그레이션 실패가 앱 실행을 막지는 않는다
+        }
+    }
+
+    private fun getRawSetting(db: SQLiteDatabase, key: String): String? {
+        db.rawQuery("SELECT value FROM settings WHERE key=?", arrayOf(key)).use { c ->
+            if (c.moveToFirst()) return c.getString(0) ?: ""
+        }
+        return null
+    }
+
+    private fun putRawSetting(db: SQLiteDatabase, key: String, value: String) {
+        val cv = ContentValues()
+        cv.put("key", key)
+        cv.put("value", value)
+        db.insertWithOnConflict("settings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
     private fun seedSettings(db: SQLiteDatabase) {
         for ((k, v) in DEFAULT_SETTINGS) {
             val cv = ContentValues()
@@ -644,8 +700,12 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
 
         val DEFAULT_SETTINGS: Map<String, String> = linkedMapOf(
             "sim_mode" to "1",
-            "tcp_host" to "192.168.1.100",
-            "tcp_port" to "4001",
+            // TCP 연결 방식: SERVER(폰이 수신 대기 — NetEye가 Client 모드일 때) / CLIENT(폰이 직접 접속)
+            "tcp_mode" to "SERVER",
+            "tcp_listen_port" to "4001",
+            // NetEye S4101WD 의 WAN IP / Client Mode Target(Server) 포트
+            "tcp_host" to "10.11.105.123",
+            "tcp_port" to "5051",
             "allow_unstable" to "1",
             "vehicle_popup_enabled" to "1",
             "show_price" to "0",

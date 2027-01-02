@@ -7,6 +7,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigDecimal
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class Ci200ParserTest {
 
@@ -210,6 +217,220 @@ class Ci200ParserTest {
         assertEquals(1, done.size)
         assertNotNull(done[0].weight)
         assertEquals(123.0, done[0].weight!!.toDouble(), 0.0001)
+    }
+
+    // ------------------------------------------------------------------
+    // 실제 NetEye S4101WD + CI-200 캡처 프레임 (2027-01-02)
+    // 53 54 2C 47 53 2C 00 C4 2C 20 20 20 20 30 2E 32 34 20 6B 67 0D 0A
+    // ST,GS,\x00\xC4,    0.24 kg\r\n  (lamp 0xC4 = 1100_0100 → 안정·총중량)
+    // ------------------------------------------------------------------
+    private fun capturedRealFrame(): ByteArray = byteArrayOf(
+        0x53, 0x54, 0x2C, 0x47, 0x53, 0x2C, 0x00, 0xC4.toByte(),
+        0x2C, 0x20, 0x20, 0x20, 0x20, 0x30, 0x2E, 0x32, 0x34,
+        0x20, 0x6B, 0x67, 0x0D, 0x0A
+    )
+
+    @Test
+    fun parsesCapturedRealNetEyeFrameWhole() {
+        val raw = capturedRealFrame()
+        assertEquals(22, raw.size)
+        val frame = Ci200Protocol.parseFrame(raw)
+        assertEquals("ST", frame.status)
+        assertEquals("GS", frame.mode)
+        assertEquals(0, frame.deviceId)
+        assertEquals(0xC4, frame.lamp)
+        assertEquals(0.24, frame.weight!!.toDouble(), 0.0001)
+        assertEquals("kg", frame.unit)
+        assertEquals(0.24, frame.weightKg!!.toDouble(), 0.0001)
+        assertTrue(frame.lampValid)
+        assertTrue(frame.stable)
+        assertTrue(frame.grossLamp)
+        assertFalse(frame.zeroLamp)
+        assertTrue(frame.raw.contentEquals(raw))
+
+        val buffer = Ci200FrameBuffer()
+        val frames = buffer.feedParsed(raw)
+        assertEquals(1, frames.size)
+        assertEquals(0, buffer.errorCount)
+        assertEquals(0.24, frames[0].weight!!.toDouble(), 0.0001)
+    }
+
+    @Test
+    fun parsesCapturedRealNetEyeFrameSplitAfterByte7() {
+        // NetEye S4101WD 가 실제로 쪼개 보내는 8바이트 + 14바이트 TCP 청크
+        val raw = capturedRealFrame()
+        val chunk1 = raw.copyOfRange(0, 8)
+        val chunk2 = raw.copyOfRange(8, 22)
+        val buffer = Ci200FrameBuffer()
+        assertTrue(buffer.feed(chunk1).isEmpty())
+        assertEquals(8, buffer.pending.size)
+        val frames = buffer.feedParsed(chunk2)
+        assertEquals(1, frames.size)
+        assertEquals("ST", frames[0].status)
+        assertEquals("GS", frames[0].mode)
+        assertEquals(0.24, frames[0].weight!!.toDouble(), 0.0001)
+        assertEquals("kg", frames[0].unit)
+        assertEquals(0xC4, frames[0].lamp)
+        assertEquals(0, buffer.errorCount)
+    }
+
+    private fun waitFor(timeoutMs: Long, cond: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (cond()) return true
+            Thread.sleep(15)
+        }
+        return cond()
+    }
+
+    @Test
+    fun tcpServerAcceptsNetEyeClientRealSplitFrameAndReconnect() {
+        val frames = CopyOnWriteArrayList<Ci200Frame>()
+        val states = CopyOnWriteArrayList<String>()
+        val events = CopyOnWriteArrayList<String>()
+        val peers = CopyOnWriteArrayList<String>()
+        val raws = CopyOnWriteArrayList<ByteArray>()
+        val frameLatch = CountDownLatch(2)
+        val listeningAgain = CountDownLatch(1)
+        val sawConnected = AtomicBoolean(false)
+        val server = Ci200TcpServer(
+            port = 0,
+            onFrame = { f -> frames.add(f); frameLatch.countDown() },
+            onState = { s ->
+                states.add(s)
+                if (s == "connected") sawConnected.set(true)
+                if (s == "listening" && sawConnected.get()) listeningAgain.countDown()
+            },
+            onEvent = { e -> events.add(e) },
+            onPeer = { p -> peers.add(p) },
+            onRaw = { b -> raws.add(b) }
+        )
+        var port = 0
+        server.start()
+        try {
+            assertTrue("listening state missing: $states", waitFor(5000) { states.contains("listening") && server.boundPort > 0 })
+            port = server.boundPort
+            val raw = capturedRealFrame()
+
+            // NetEye 클라이언트 흉내: 정확히 8바이트 + 14바이트로 쪼개서 전송
+            val s1 = Socket("127.0.0.1", port)
+            s1.tcpNoDelay = true
+            val out1 = s1.getOutputStream()
+            out1.write(raw.copyOfRange(0, 8))
+            out1.flush()
+            Thread.sleep(40)
+            out1.write(raw.copyOfRange(8, 22))
+            out1.flush()
+            // 두 번째 프레임은 한 덩어리로
+            out1.write(Ci200Protocol.encodeFrame(BigDecimal("12450.0"), "ST", "GS", 0, "kg"))
+            out1.flush()
+            assertTrue("frames=${frames.size} states=$states", frameLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(2, frames.size)
+            assertEquals("ST", frames[0].status)
+            assertEquals("GS", frames[0].mode)
+            assertEquals(0.24, frames[0].weight!!.toDouble(), 0.0001)
+            assertEquals("kg", frames[0].unit)
+            assertEquals(0xC4, frames[0].lamp)
+            assertTrue(frames[0].raw.contentEquals(raw))
+            assertEquals(12450.0, frames[1].weightKg!!.toDouble(), 0.001)
+            assertTrue(peers.contains("127.0.0.1"))
+            assertTrue(raws.isNotEmpty())
+            assertTrue(events.any { it.contains("서버 시작") })
+            assertTrue(events.any { it.contains("클라이언트 접속") })
+
+            // NetEye Expire Time 처럼 상대가 끊으면 다시 listening 으로 돌아온다
+            s1.close()
+            assertTrue("not back to listening: $states", listeningAgain.await(5, TimeUnit.SECONDS))
+
+            // 재접속 후에는 22바이트 한 덩어리로 수신
+            val s2 = Socket("127.0.0.1", port)
+            s2.tcpNoDelay = true
+            s2.getOutputStream().write(raw)
+            s2.getOutputStream().flush()
+            Thread.sleep(60)
+            s2.getOutputStream().write(raw.copyOfRange(0, 8))
+            s2.getOutputStream().flush()
+            Thread.sleep(30)
+            s2.getOutputStream().write(raw.copyOfRange(8, 22))
+            s2.getOutputStream().flush()
+            assertTrue("reconnect frames=${frames.size}", waitFor(5000) { frames.size >= 4 })
+            assertEquals(4, frames.size)
+            assertEquals(0.24, frames[3].weight!!.toDouble(), 0.0001)
+            assertEquals(2, states.count { it == "connected" })
+            s2.close()
+        } finally {
+            server.stop()
+        }
+        // stop() 후 포트가 바로 풀려 다시 바인딩할 수 있어야 한다
+        assertTrue(port > 0)
+        val rebound = ServerSocket()
+        rebound.reuseAddress = true
+        rebound.bind(InetSocketAddress("127.0.0.1", port))
+        rebound.close()
+    }
+
+    @Test
+    fun tcpServerReplacesOldClientWhenNewClientConnects() {
+        val frames = CopyOnWriteArrayList<Ci200Frame>()
+        val states = CopyOnWriteArrayList<String>()
+        val events = CopyOnWriteArrayList<String>()
+        val server = Ci200TcpServer(
+            port = 0,
+            onFrame = { f -> frames.add(f) },
+            onState = { s -> states.add(s) },
+            onEvent = { e -> events.add(e) }
+        )
+        server.start()
+        try {
+            assertTrue(waitFor(5000) { states.contains("listening") && server.boundPort > 0 })
+            val port = server.boundPort
+            val a = Socket("127.0.0.1", port)
+            a.tcpNoDelay = true
+            assertTrue(waitFor(5000) { states.count { it == "connected" } == 1 })
+            a.getOutputStream().write(Ci200Protocol.encodeFrame(BigDecimal("100.0"), "ST", "GS", 0, "kg"))
+            a.getOutputStream().flush()
+            assertTrue(waitFor(5000) { frames.size == 1 })
+
+            // 새 클라이언트 B 접속 → 서버가 옛 A 연결을 닫아야 한다
+            val b = Socket("127.0.0.1", port)
+            b.tcpNoDelay = true
+            assertTrue(waitFor(5000) { states.count { it == "connected" } == 2 })
+            a.soTimeout = 1500
+            val aClosed = try {
+                a.getInputStream().read() < 0
+            } catch (e: Exception) {
+                true
+            }
+            assertTrue("old client should be closed by server", aClosed)
+            assertTrue(events.any { it.contains("기존 연결 교체") })
+
+            b.getOutputStream().write(Ci200Protocol.encodeFrame(BigDecimal("200.0"), "ST", "GS", 0, "kg"))
+            b.getOutputStream().flush()
+            assertTrue(waitFor(5000) { frames.size == 2 })
+            assertEquals(200.0, frames[1].weight!!.toDouble(), 0.001)
+            a.close()
+            b.close()
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun networkUtilsPrefersWifiAndHandlesOfflineGracefully() {
+        assertNull(NetworkUtils.chooseBestIpv4(emptyList()))
+        // 모바일 데이터(rmnet0)가 함께 있어도 Wi-Fi(wlan0) 주소를 고른다
+        assertEquals(
+            "10.11.105.23",
+            NetworkUtils.chooseBestIpv4(listOf("rmnet0" to "10.99.1.2", "wlan0" to "10.11.105.23"))
+        )
+        assertEquals("192.168.0.7", NetworkUtils.chooseBestIpv4(listOf("wlan0" to "192.168.0.7")))
+        assertEquals("8.8.4.4", NetworkUtils.chooseBestIpv4(listOf("wlan0" to "8.8.4.4")))
+        assertTrue(NetworkUtils.isPrivate("10.0.0.1"))
+        assertTrue(NetworkUtils.isPrivate("192.168.1.5"))
+        assertTrue(NetworkUtils.isPrivate("172.16.5.4"))
+        assertFalse(NetworkUtils.isPrivate("172.32.5.4"))
+        // 실제 인터페이스 조회가 예외 없이 끝나야 한다 (오프라인이면 null 가능)
+        NetworkUtils.currentWifiIpv4()
     }
 
     @Test
