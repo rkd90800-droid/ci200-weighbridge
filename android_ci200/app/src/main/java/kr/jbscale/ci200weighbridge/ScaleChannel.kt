@@ -275,6 +275,36 @@ class ScaleChannel(
         sendControlCommand(bytes, ascii, onResult)
     }
 
+    /**
+     * v2.2.0 — 프린터 키 명령(D{dd}KB CR LF)을 이 채널의 활성 소켓으로 보낸다.
+     * CI-600A Command Mode 2(Menu-2207 = 6)에서 저울은 받은 명령을 그대로 되돌려 보낸다(메아리 = ACK).
+     * 보낸 뒤 [awaitCommandAck] 로 "D{dd}KB" 메아리를 기다려 '인쇄 명령 확인'을 표시한다.
+     * 영점(D{dd}KZ)과 똑같은 충돌 방지 창(pollLock + 500ms 폴링 정지) 안에서 보낸다.
+     */
+    fun sendPrintCommand(onResult: (Boolean) -> Unit) {
+        val deviceId = currentDeviceId()
+        val bytes = Ci200Protocol.encodePrintCommand(deviceId)
+        val ascii = Ci200Protocol.printCommandAscii(deviceId)
+        sendControlCommand(bytes, ascii, onResult)
+    }
+
+    /**
+     * v2.2.0 — 합계 프린터 키 명령(D{dd}KC CR LF)을 이 채널의 활성 소켓으로 보낸다.
+     * (저울에 누적된 합계를 인쇄하는 명령 — 화면 버튼은 두지 않고 프로토콜·확인만 지원)
+     */
+    fun sendTotalPrintCommand(onResult: (Boolean) -> Unit) {
+        val deviceId = currentDeviceId()
+        val bytes = Ci200Protocol.encodeTotalPrintCommand(deviceId)
+        val ascii = Ci200Protocol.totalPrintCommandAscii(deviceId)
+        sendControlCommand(bytes, ascii, onResult)
+    }
+
+    /** 시뮬레이터 모드에서 인쇄 명령을 눌렀을 때 수신 모니터에 미리보기를 남긴다 (실제 저울 없음). */
+    fun printSimulator() {
+        val ascii = Ci200Protocol.printCommandAscii(currentDeviceId())
+        appendEvent("인쇄 명령(PRINT) 시뮬레이터 처리 ($ascii)")
+    }
+
     private fun sendControlCommand(bytes: ByteArray, ascii: String, onResult: (Boolean) -> Unit) {
         val server = if (!isSimMode && isTcpServerMode) tcpServer else null
         val client = if (!isSimMode && !isTcpServerMode) tcpClient else null
@@ -318,7 +348,7 @@ class ScaleChannel(
     // 명령 적용 확인 (저울 메아리 ACK) — 이 채널이 보낸 명령만 확인한다
     // ------------------------------------------------------------------
     /**
-     * 보낸 명령([ascii], 예: "D00S100200" · "D00KZ")의 저울 메아리를 [PendingCommand.timeoutMs](기본 1.8초) 동안 기다린다.
+     * 보낸 명령([ascii], 예: "D00S100200" · "D00KZ" · "D00KB")의 저울 메아리를 [PendingCommand.timeoutMs](기본 1.8초) 동안 기다린다.
      *  - 정확히 같은 메아리가 들어오면 onResult(AckOutcome(confirmed = true, ...)) 를 메인 스레드로 부른다.
      *  - 시간 안에 오지 않으면 onResult(AckOutcome(confirmed = false, ...)).
      *  - [simulated] 이면 실제 저울 대신 120ms 뒤 같은 메아리를 시뮬레이터가 돌려준 것처럼 처리한다.

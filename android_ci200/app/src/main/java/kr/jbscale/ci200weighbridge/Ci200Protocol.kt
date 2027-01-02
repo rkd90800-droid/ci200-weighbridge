@@ -293,6 +293,44 @@ object Ci200Protocol {
         return String.format(Locale.US, "D%02dKW", deviceId.coerceIn(0, 99))
     }
 
+    // ------------------------------------------------------------------
+    // CAS CI-600A Command Mode 2 (Menu-2207 = 6) — 프린터 키 (v2.2.0)
+    // 매뉴얼 Appendix 2:
+    //   D{ID}KB  Print key       → Indicator response: "Return the received"
+    //   D{ID}KC  Total print key → Indicator response: "Return the received"
+    // 영점(D{ID}KZ)과 똑같이 저울이 받은 명령을 그대로 되돌려 보내면(메아리) 인쇄가 처리된 것이다.
+    // 예) ID 00 → "D00KB\r\n" (44 30 30 4B 42 0D 0A, 6바이트) · "D00KC\r\n" (44 30 30 4B 43 0D 0A, 6바이트)
+    //     ID 11 → "D11KB\r\n" (44 31 31 4B 42 0D 0A)
+    // ------------------------------------------------------------------
+
+    /** 프린터 키 명령(D{dd}KB CR LF)을 만든다. */
+    fun encodePrintCommand(deviceId: Int = 0): ByteArray = commandWithCrlf(printCommandAscii(deviceId))
+
+    /** 프린터 키 명령 — "7" · "07" 같은 Device ID 문자열도 받는다 (0~99 로 정규화). */
+    fun encodePrintCommand(deviceId: String?): ByteArray =
+        encodePrintCommand(normalizeDeviceId(deviceId).toIntOrNull() ?: 0)
+
+    /** 프린터 키 명령의 ASCII 부분 (예: "D00KB"). 토스트·모니터 표시용. */
+    fun printCommandAscii(deviceId: Int = 0): String =
+        String.format(Locale.US, "D%02dKB", deviceId.coerceIn(0, 99))
+
+    /** 합계 프린터 키 명령(D{dd}KC CR LF)을 만든다. */
+    fun encodeTotalPrintCommand(deviceId: Int = 0): ByteArray = commandWithCrlf(totalPrintCommandAscii(deviceId))
+
+    /** 합계 프린터 키 명령의 ASCII 부분 (예: "D00KC"). */
+    fun totalPrintCommandAscii(deviceId: Int = 0): String =
+        String.format(Locale.US, "D%02dKC", deviceId.coerceIn(0, 99))
+
+    /** ASCII 명령 끝에 CR LF 를 붙여 바이트 명령으로 만든다. */
+    private fun commandWithCrlf(ascii: String): ByteArray {
+        val head = ascii.toByteArray(Charsets.US_ASCII)
+        val out = ByteArray(head.size + 2)
+        System.arraycopy(head, 0, out, 0, head.size)
+        out[head.size] = CR
+        out[head.size + 1] = LF
+        return out
+    }
+
     /** "0" / "00" / "11" 같은 입력을 2자리 Device ID 문자열(00~99)로 정규화한다. */
     fun normalizeDeviceId(raw: String?): String {
         val n = raw?.trim()?.toIntOrNull() ?: 0

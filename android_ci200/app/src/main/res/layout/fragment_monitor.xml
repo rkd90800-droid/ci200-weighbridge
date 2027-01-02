@@ -154,7 +154,7 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- 큰 합계 숫자 + 단위 + 전체 영점 -->
+                    <!-- 큰 합계 숫자 + 단위 + 전체 영점 + 전표 인쇄 -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -196,22 +196,49 @@
                             android:textSize="17sp"
                             android:textStyle="bold" />
 
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnZeroAll"
+                        <!-- v2.2.0: 두 버튼을 세로로 쌓아 큰 합계 숫자 자리를 지킨다 -->
+                        <LinearLayout
                             android:layout_width="wrap_content"
-                            android:layout_height="38dp"
-                            android:contentDescription="전체 영점 (두 저울 영점)"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:paddingLeft="12dp"
-                            android:paddingRight="12dp"
-                            android:text="전체 영점"
-                            android:textColor="@color/text_primary"
-                            android:textSize="13sp"
-                            android:textStyle="bold"
-                            app:backgroundTint="@color/zero_yellow"
-                            app:cornerRadius="12dp" />
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:orientation="vertical">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnZeroAll"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:contentDescription="전체 영점 (두 저울 영점)"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minWidth="0dp"
+                                android:paddingLeft="10dp"
+                                android:paddingRight="10dp"
+                                android:text="전체 영점"
+                                android:textColor="@color/text_primary"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/zero_yellow"
+                                app:cornerRadius="12dp" />
+
+                            <!-- v2.2.0: 전표 인쇄 — 총중량과 저울 1·2 중량을 1장 전표 PDF로 인쇄 -->
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnTicketPrint"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:layout_marginTop="4dp"
+                                android:contentDescription="전표 인쇄 (중량 측정 전표)"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minWidth="0dp"
+                                android:paddingLeft="10dp"
+                                android:paddingRight="10dp"
+                                android:text="전표 인쇄"
+                                android:textColor="@color/white"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/primary_blue"
+                                app:cornerRadius="12dp" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <!-- 축중기 총합 표시기처럼: 저울 1 346 kg + 저울 2 120 kg -->

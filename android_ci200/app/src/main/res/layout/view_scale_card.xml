@@ -62,7 +62,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- 가운데 줄: 큰 중량 + 단위 + 영점 + 접점 토글 -->
+        <!-- 가운데 줄: 큰 중량 + 단위 + 영점 + 인쇄 + 접점 토글 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -119,6 +119,25 @@
                 android:textSize="13sp"
                 android:textStyle="bold"
                 app:backgroundTint="@color/zero_yellow"
+                app:cornerRadius="12dp" />
+
+            <!-- v2.2.0: 이 저울에 D{dd}KB (프린터 키) — 저울이 받은 명령을 그대로 되돌려 보내면 인쇄 처리 -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnCardPrint"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="4dp"
+                android:contentDescription="인쇄 (프린터 키 · D00KB)"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="인쇄"
+                android:textColor="@color/white"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/primary_blue"
                 app:cornerRadius="12dp" />
 
             <com.google.android.material.button.MaterialButton

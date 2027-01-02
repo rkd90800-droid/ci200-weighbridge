@@ -22,12 +22,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 모니터 탭 (v2.1.0) — 저울 2대 동시 모니터 + 총중량(합계).
+ * 모니터 탭 (v2.2.0) — 저울 2대 동시 모니터 + 총중량(합계) + 프린터 키 · 전표 인쇄.
  *
  *  - **저울 1 카드 · 저울 2 카드** (다크 슬레이트 #111827, 완전 독립):
- *      이름 · 상태 pill · HH:mm:ss · 큰 중량(40sp) · 연결 원본 한 줄 · 영점 · 접점 ▾(접힌 SP1/SP2 패널)
+ *      이름 · 상태 pill · HH:mm:ss · 큰 중량(40sp) · 연결 원본 한 줄 · 영점 · 인쇄(D{dd}KB) · 접점 ▾(접힌 SP1/SP2 패널)
  *  - **총중량 (합계) 카드** (딥 네이비 #0F172A + 스카이 강조, 축중기 총합 표시기 방식):
- *      48sp 큰 합계 · 정직한 상태 pill · 식(`저울 1  346 kg  +  저울 2  120 kg`) · 전체 영점
+ *      48sp 큰 합계 · 정직한 상태 pill · 식(`저울 1  346 kg  +  저울 2  120 kg`) · 전체 영점 · 전표 인쇄
  *  - 접점 패널은 기본으로 접혀 있어 두 저울 카드와 합계 카드가 한 화면에 함께 들어온다.
  *  - 연결이 끊긴 저울이 있을 때만 카드 위에 빠른 연결 배너가 나타난다.
  */
@@ -46,6 +46,7 @@ class MonitorFragment : Fragment() {
     private lateinit var tvTotalBreakdown: TextView
     private lateinit var tvTotalCaption: TextView
     private lateinit var btnZeroAll: MaterialButton
+    private lateinit var btnTicketPrint: MaterialButton
 
     private class CardViews(
         val slot: View,
@@ -58,6 +59,7 @@ class MonitorFragment : Fragment() {
         val tvEndpoint: TextView,
         val tvCaption: TextView,
         val btnZero: MaterialButton,
+        val btnPrint: MaterialButton,
         val btnSpToggle: MaterialButton,
         val spPanel: View,
         val tvDeviceId: TextView,
@@ -72,6 +74,7 @@ class MonitorFragment : Fragment() {
     private class CardState(val index: Int) {
         var lastFrameAtMs: Long = 0L
         var zeroSeq: Int = 0
+        var printSeq: Int = 0
         var sp1Seq: Int = 0
         var sp2Seq: Int = 0
         var spExpanded: Boolean = false
@@ -152,6 +155,7 @@ class MonitorFragment : Fragment() {
         tvTotalBreakdown = view.findViewById(R.id.tvTotalBreakdown)
         tvTotalCaption = view.findViewById(R.id.tvTotalCaption)
         btnZeroAll = view.findViewById(R.id.btnZeroAll)
+        btnTicketPrint = view.findViewById(R.id.btnTicketPrint)
     }
 
     private fun setupBanner() {
@@ -166,6 +170,7 @@ class MonitorFragment : Fragment() {
 
     private fun setupTotal() {
         btnZeroAll.setOnClickListener { onZeroAllClicked() }
+        btnTicketPrint.setOnClickListener { onTicketPrintClicked() }
     }
 
     private fun inflateScaleCards(view: View, act: MainActivity) {
@@ -186,6 +191,7 @@ class MonitorFragment : Fragment() {
                 tvEndpoint = card.findViewById(R.id.tvCardEndpoint),
                 tvCaption = card.findViewById(R.id.tvCardCaption),
                 btnZero = card.findViewById(R.id.btnCardZero),
+                btnPrint = card.findViewById(R.id.btnCardPrint),
                 btnSpToggle = card.findViewById(R.id.btnCardSpToggle),
                 spPanel = card.findViewById(R.id.spPanel),
                 tvDeviceId = card.findViewById(R.id.tvCardDeviceId),
@@ -201,6 +207,7 @@ class MonitorFragment : Fragment() {
             cardStates[index] = st
 
             cv.btnZero.setOnClickListener { onZeroClicked(index) }
+            cv.btnPrint.setOnClickListener { onPrintClicked(index) }
             cv.btnSpToggle.setOnClickListener { toggleSpPanel(index) }
             setupSetpoints(index, cv, st)
 
@@ -355,6 +362,8 @@ class MonitorFragment : Fragment() {
         if (!isAdded) return
         val ch = act.channel(index)
         val seq = ++st.zeroSeq
+        // 앞서 누른 인쇄 명령의 '응답 대기' 결과가 이 캡션을 덮어쓰지 못하게 막는다
+        st.printSeq++
         fun isCurrent(): Boolean = st.zeroSeq == seq
         val deviceId = ch.currentDeviceId()
         val ascii = Ci200Protocol.zeroCommandAscii(deviceId)
@@ -388,6 +397,89 @@ class MonitorFragment : Fragment() {
             } else {
                 setCaption(cv.tvCaption, "✗ 전송 실패 — 연결된 저울이 없습니다", R.color.hero_feedback_error)
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 인쇄 (프린터 키 D{dd}KB) — 저울별 독립 · v2.2.0
+    // ------------------------------------------------------------------
+    /**
+     * 저울 카드의 `인쇄` 버튼 — 그 저울에만 프린터 키 명령(D{dd}KB CR LF)을 보낸다.
+     * CI-600A Command Mode 2(Menu-2207 = 6)에서 저울은 받은 명령을 그대로 되돌려 보낸다(메아리 = ACK).
+     * 영점 버튼과 똑같은 캡션 줄에 진행·결과를 표시한다:
+     *   전송 중… → 확인 중… → ✓ 인쇄 명령 확인 · HH:mm:ss  /  ⚠ 응답 없음 (연결·Menu-2207=6 확인)
+     */
+    private fun onPrintClicked(index: Int) {
+        val act = activity as? MainActivity ?: return
+        val cv = cardViews[index] ?: return
+        val st = cardStates[index] ?: return
+        if (!isAdded) return
+        val ch = act.channel(index)
+        val seq = ++st.printSeq
+        // 앞서 누른 영점 명령의 '응답 대기' 결과가 이 캡션을 덮어쓰지 못하게 막는다
+        st.zeroSeq++
+        fun isCurrent(): Boolean = st.printSeq == seq
+        val deviceId = ch.currentDeviceId()
+        val ascii = Ci200Protocol.printCommandAscii(deviceId)
+
+        fun awaitAck(simulated: Boolean) {
+            if (!isCurrent()) return
+            setCaption(cv.tvCaption, "확인 중…", R.color.hero_feedback_warn)
+            ch.awaitCommandAck(ascii, "인쇄 명령", simulated) { outcome ->
+                if (!isAdded || !isCurrent()) return@awaitCommandAck
+                if (outcome.confirmed) {
+                    val time = timeFormat.format(Date(outcome.timestampMs))
+                    val sim = if (outcome.simulated) " (시뮬레이터)" else ""
+                    setCaption(cv.tvCaption, "✓ 인쇄 명령 확인 · $time$sim", R.color.hero_feedback_ok)
+                    view?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                } else {
+                    setCaption(cv.tvCaption, "⚠ 응답 없음 (연결·Menu-2207=6 확인)", R.color.hero_feedback_error)
+                }
+            }
+        }
+
+        if (ch.isSimMode) {
+            ch.printSimulator()
+            awaitAck(simulated = true)
+            return
+        }
+        setCaption(cv.tvCaption, "전송 중…", R.color.hero_feedback_warn)
+        ch.sendPrintCommand { ok ->
+            if (!isAdded || !isCurrent()) return@sendPrintCommand
+            if (ok) {
+                awaitAck(simulated = false)
+            } else {
+                setCaption(cv.tvCaption, "✗ 전송 실패 — 연결된 저울이 없습니다", R.color.hero_feedback_error)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 전표 인쇄 (총중량 카드) — v2.2.0
+    // ------------------------------------------------------------------
+    /**
+     * `전표 인쇄` 버튼 — 지금 화면의 저울 1·2 중량과 총중량을 1장짜리 A4 전표 PDF로 만들어
+     * Android 기본 인쇄 창을 연다(Wi-Fi/블루투스 프린터 · Mopria/Samsung/HP/Epson · "PDF로 저장").
+     * 합산된 총중량이 없으면(둘 다 미연결·과부하·단위 불일치 등) 전표를 만들지 않고 이유를 보여 준다.
+     */
+    private fun onTicketPrintClicked() {
+        val act = activity as? MainActivity ?: return
+        if (!isAdded) return
+        val ch1 = act.channel1
+        val ch2 = act.channel2
+        val data = TotalTicketData.build(
+            ch1.config.label, ch1.reading(),
+            ch2.config.label, ch2.reading(),
+            System.currentTimeMillis()
+        )
+        if (!data.totalAvailable) {
+            setCaption(tvTotalCaption, "인쇄할 총중량이 없습니다 — ${data.totalNote}", R.color.hero_feedback_error)
+            return
+        }
+        hideCaption(tvTotalCaption)
+        val opened = TotalTicketPrinter.print(requireContext(), data)
+        if (!opened) {
+            setCaption(tvTotalCaption, "인쇄 창을 열 수 없습니다 — 인쇄 서비스를 확인하세요", R.color.hero_feedback_error)
         }
     }
 

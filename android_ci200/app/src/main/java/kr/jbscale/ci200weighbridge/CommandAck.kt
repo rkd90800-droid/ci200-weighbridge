@@ -3,7 +3,7 @@ package kr.jbscale.ci200weighbridge
 import java.util.Locale
 
 /** 저울이 되돌려 보내는 명령 메아리(echo)의 종류. */
-enum class CommandEchoKind { ZERO, WEIGHT_REQUEST, SETPOINT }
+enum class CommandEchoKind { ZERO, WEIGHT_REQUEST, SETPOINT, PRINT, TOTAL_PRINT }
 
 /**
  * CI-600/CI-200A 가 받은 명령을 그대로 되돌려 보낸 메아리(예: `D00S100200`, `D00KZ`, `D00KW`).
@@ -11,6 +11,8 @@ enum class CommandEchoKind { ZERO, WEIGHT_REQUEST, SETPOINT }
  * CAS CI-600A 매뉴얼 Appendix 2 (Command Mode 2, Menu-2207 = 6):
  *  - `D{ID}S{step}{5자리}` (접점 설정) → "Return the received"
  *  - `D{ID}KZ` (영점) → "Return the received"
+ *  - `D{ID}KB` (프린터 키) → "Return the received" (v2.2.0)
+ *  - `D{ID}KC` (합계 프린터 키) → "Return the received" (v2.2.0)
  * 즉 저울이 명령을 **받아 적용했을 때** 보낸 명령을 그대로 되돌려 보낸다.
  */
 data class CommandEcho(
@@ -27,7 +29,8 @@ data class CommandEcho(
 /**
  * 명령 메아리 문자열을 해석한다.
  *  - 앞뒤 공백·CR/LF·중간 공백과 대소문자를 정규화한다. (" d00s100200 \r\n" → "D00S100200")
- *  - `D{dd}KZ` → ZERO, `D{dd}KW` → WEIGHT_REQUEST, `D{dd}S{1..6}{5자리}` → SETPOINT
+ *  - `D{dd}KZ` → ZERO, `D{dd}KW` → WEIGHT_REQUEST, `D{dd}KB` → PRINT, `D{dd}KC` → TOTAL_PRINT,
+ *    `D{dd}S{1..6}{5자리}` → SETPOINT
  *  - 접점 번호가 1~6 밖이거나 숫자가 아니면 null (메아리로 취급하지 않는다)
  */
 object CommandEchoParser {
@@ -50,6 +53,8 @@ object CommandEchoParser {
             return when (t.substring(3)) {
                 "KZ" -> CommandEcho(t, id.toInt(), CommandEchoKind.ZERO)
                 "KW" -> CommandEcho(t, id.toInt(), CommandEchoKind.WEIGHT_REQUEST)
+                "KB" -> CommandEcho(t, id.toInt(), CommandEchoKind.PRINT)
+                "KC" -> CommandEcho(t, id.toInt(), CommandEchoKind.TOTAL_PRINT)
                 else -> null
             }
         }
@@ -101,7 +106,7 @@ data class PendingCommand(
 }
 
 /**
- * 보낸 제어 명령(접점 S1/S2·영점 KZ)의 저울 메아리(ACK)를 추적하는 순수 Kotlin 상태기계.
+ * 보낸 제어 명령(접점 S1/S2·영점 KZ·인쇄 KB/KC)의 저울 메아리(ACK)를 추적하는 순수 Kotlin 상태기계.
  *  - [register] 로 보낸 명령을 대기 목록에 넣고
  *  - [match] 로 들어온 메아리와 **정확히 같은 명령**일 때만 그 대기 항목을 돌려준다 (다른 값·다른 ID·다른 종류는 null)
  *  - [cancel] 로 시간 초과(응답 없음)를 처리한다.
