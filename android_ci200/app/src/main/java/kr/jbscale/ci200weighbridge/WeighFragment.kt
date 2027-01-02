@@ -60,6 +60,13 @@ class WeighFragment : Fragment() {
     private lateinit var etAmount: EditText
     private lateinit var rowPrice: View
 
+    // v1.0.5: CI-600 접점 설정 (S1 / S2)
+    private lateinit var etSp1: EditText
+    private lateinit var etSp2: EditText
+    private lateinit var tvSpPreview: TextView
+    private lateinit var btnSendSp1: MaterialButton
+    private lateinit var btnSendSp2: MaterialButton
+
     private lateinit var btnFirst: MaterialButton
     private lateinit var btnSecond: MaterialButton
     private lateinit var btnSingle: MaterialButton
@@ -113,6 +120,7 @@ class WeighFragment : Fragment() {
         pendingFrame = act.latestFrame
 
         applySettingsVisibility()
+        setupSetpoints()
         updateManualUi()
         updateModeUi()
         refreshVehicleAdapter()
@@ -134,6 +142,7 @@ class WeighFragment : Fragment() {
         refreshVehicleAdapter()
         updateManualUi()
         updateModeUi()
+        updateSetpointPreview()
         renderTick()
     }
 
@@ -164,6 +173,12 @@ class WeighFragment : Fragment() {
         etUnitPrice = view.findViewById(R.id.etUnitPrice)
         etAmount = view.findViewById(R.id.etAmount)
         rowPrice = view.findViewById(R.id.rowPrice)
+
+        etSp1 = view.findViewById(R.id.etSp1)
+        etSp2 = view.findViewById(R.id.etSp2)
+        tvSpPreview = view.findViewById(R.id.tvSpPreview)
+        btnSendSp1 = view.findViewById(R.id.btnSendSp1)
+        btnSendSp2 = view.findViewById(R.id.btnSendSp2)
 
         btnFirst = view.findViewById(R.id.btnFirst)
         btnSecond = view.findViewById(R.id.btnSecond)
@@ -253,6 +268,86 @@ class WeighFragment : Fragment() {
             if (!isAdded) return@sendZeroCommand
             if (ok) {
                 toast("영점 명령 전송 (${Ci200Protocol.zeroCommandAscii(deviceId)})")
+            } else {
+                toast("연결된 저울이 없습니다")
+            }
+        }
+    }
+
+    /** 지금 적용 중인 표시 소수 자리수 (AUTO 면 최근 수신한 저울 프레임에서 감지한 자리수). */
+    private fun activeDecimals(): Int {
+        return WeightFormat.resolveDecimals(weightFormat.setting, weightFormat.detectedDecimals)
+    }
+
+    /** 설정의 저울 Device ID(F26, 00~99)를 정수로 읽는다. */
+    private fun currentDeviceId(): Int {
+        return Ci200Protocol.normalizeDeviceId(db.getSetting("device_id")).toIntOrNull() ?: 0
+    }
+
+    // ------------------------------------------------------------------
+    // CI-600 접점 설정 (S1 / S2) — Command Mode 2 (Menu-2207 = 6), v1.0.5
+    // D{dd}S{step}{5자리}\r\n — 소수점 없이 정수로 보낸다 (매뉴얼: "Please input without the decimal point.")
+    // ------------------------------------------------------------------
+    private fun setupSetpoints() {
+        etSp1.setText(db.getSetting(WeighbridgeDb.SETTING_SP1_VALUE) ?: "")
+        etSp2.setText(db.getSetting(WeighbridgeDb.SETTING_SP2_VALUE) ?: "")
+        val spWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                updateSetpointPreview()
+            }
+        }
+        etSp1.addTextChangedListener(spWatcher)
+        etSp2.addTextChangedListener(spWatcher)
+        btnSendSp1.setOnClickListener { onSendSetpointClicked(1) }
+        btnSendSp2.setOnClickListener { onSendSetpointClicked(2) }
+        updateSetpointPreview()
+    }
+
+    /** 입력된 두 값을 지금 설정(Device ID·소수 자리수)대로 바꿨을 때 나갈 명령을 작은 미리보기 줄에 보여 준다. */
+    private fun updateSetpointPreview() {
+        if (!isAdded || !::db.isInitialized || !::tvSpPreview.isInitialized) return
+        val id = Ci200Protocol.normalizeDeviceId(db.getSetting("device_id")).toIntOrNull() ?: 0
+        val idText = Ci200Protocol.normalizeDeviceId(id.toString())
+        val dp = activeDecimals()
+        val r1 = Ci200Protocol.parseSetpointToRawInt(etSp1.text.toString(), dp)
+        val r2 = Ci200Protocol.parseSetpointToRawInt(etSp2.text.toString(), dp)
+        val s1 = if (r1 != null) Ci200Protocol.setpointCommandAscii(id, 1, r1) else "—"
+        val s2 = if (r2 != null) Ci200Protocol.setpointCommandAscii(id, 2, r2) else "—"
+        val text = "ID $idText · 소수 ${dp}자리 → $s1 / $s2 (Menu-2207=6)"
+        if (tvSpPreview.text.toString() != text) tvSpPreview.text = text
+    }
+
+    /**
+     * 전송 버튼: 입력값을 sp1_value / sp2_value 에 저장하고 저울 명령으로 바꿔 보낸다.
+     * Wi-Fi 모드는 영점과 같은 충돌 방지 창(pollLock + 500ms)을 쓰고, SIM 모드는 미리보기만 안내한다.
+     */
+    private fun onSendSetpointClicked(step: Int) {
+        val act = activity as? MainActivity ?: return
+        val et = if (step == 1) etSp1 else etSp2
+        val key = if (step == 1) WeighbridgeDb.SETTING_SP1_VALUE else WeighbridgeDb.SETTING_SP2_VALUE
+        val text = et.text.toString().trim()
+        db.setSetting(key, text)
+        val dp = activeDecimals()
+        val raw = Ci200Protocol.parseSetpointToRawInt(text, dp)
+        if (raw == null) {
+            val numeric = text.replace(",", "").replace(" ", "").toBigDecimalOrNull()
+            toast(if (numeric == null) "숫자를 입력해 주세요" else "0 ~ 99999 범위로 입력해 주세요")
+            return
+        }
+        val deviceId = currentDeviceId()
+        val ascii = Ci200Protocol.setpointCommandAscii(deviceId, step, raw)
+        val label = if (step == 1) "1차" else "2차"
+        if (act.isSimMode) {
+            act.previewSetpointSimulator(deviceId, step, raw)
+            toast("시뮬레이터: ${label} 접점 전송 미리보기 ($ascii)")
+            return
+        }
+        act.sendSetpointCommand(deviceId, step, raw) { ok ->
+            if (!isAdded) return@sendSetpointCommand
+            if (ok) {
+                toast("${label} 접점 전송 ($ascii)")
             } else {
                 toast("연결된 저울이 없습니다")
             }
@@ -435,6 +530,7 @@ class WeighFragment : Fragment() {
         if (connected && frame != null && frame.decimalPlaces != weightFormat.detectedDecimals) {
             weightFormat = weightFormat.copy(detectedDecimals = frame.decimalPlaces)
         }
+        updateSetpointPreview()
         if (frame == null || !connected) {
             tvWeight.text = if (frame != null && frame.isOverload) "--------" else "----"
             tvUnit.text = "kg"

@@ -1,6 +1,7 @@
 package kr.jbscale.ci200weighbridge
 
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Locale
 
 /**
@@ -297,6 +298,66 @@ object Ci200Protocol {
         return String.format(Locale.US, "%02d", n.coerceIn(0, 99))
     }
 
+    // ------------------------------------------------------------------
+    // CAS CI-600A Command Mode 2 (Menu-2207 = 6) — 1·2차 접점(S1/S2) 설정값 전송
+    // 형식: 'D' + dd(F26 Device ID 2자리) + 'S' + step(1~6) + 00000(5자리, 소수점 없음) + CR + LF
+    // 예) ID 00, 1차 접점 1500 → "D00S101500\r\n" (44 30 30 53 31 30 31 35 30 30 0D 0A, 12바이트)
+    //     ID 00, 2차 접점 3000 → "D00S203000\r\n" (44 30 30 53 32 30 33 30 30 30 0D 0A, 12바이트)
+    // 매뉴얼 원문: "* Please input without the decimal point." — 저울은 소수점 없는 정수로 받는다.
+    // ------------------------------------------------------------------
+    const val SETPOINT_COMMAND_LENGTH = 10
+    const val SETPOINT_STEP_MIN = 1
+    const val SETPOINT_STEP_MAX = 6
+    const val SETPOINT_MAX_RAW = 99999
+
+    /**
+     * 접점 설정값 명령(D{dd}S{step}{5자리}\r\n)을 만든다.
+     * step 은 1~6, rawIntValue 는 소수점을 뺀 정수 0~99999 만 허용한다.
+     */
+    fun encodeSetpointCommand(deviceId: Int = 0, step: Int, rawIntValue: Int): ByteArray {
+        val head = setpointCommandAscii(deviceId, step, rawIntValue).toByteArray(Charsets.US_ASCII)
+        val out = ByteArray(head.size + 2)
+        System.arraycopy(head, 0, out, 0, head.size)
+        out[head.size] = CR
+        out[head.size + 1] = LF
+        return out
+    }
+
+    /** 접점 설정값 명령의 ASCII 부분 (예: "D00S101500"). 토스트·모니터 표시용. */
+    fun setpointCommandAscii(deviceId: Int = 0, step: Int, rawIntValue: Int): String {
+        if (step !in SETPOINT_STEP_MIN..SETPOINT_STEP_MAX) {
+            throw FrameException("setpoint step must be $SETPOINT_STEP_MIN..$SETPOINT_STEP_MAX: $step")
+        }
+        if (rawIntValue < 0 || rawIntValue > SETPOINT_MAX_RAW) {
+            throw FrameException("setpoint value must be 0..$SETPOINT_MAX_RAW: $rawIntValue")
+        }
+        return String.format(Locale.US, "D%02dS%d%05d", deviceId.coerceIn(0, 99), step, rawIntValue)
+    }
+
+    /**
+     * 사용자가 입력한 접점 설정값(예: "1.50" · "1,500")을 저울이 받는 소수점 없는 정수로 바꾼다.
+     *
+     * 표시 소수 자리수(decimalPlaces)만큼 10^dp 를 곱해 정수로 만들고 반올림(HALF_UP)한다.
+     * 예) "1.50", dp=2 → 150 / "1500", dp=0 → 1500 / "12.5", dp=1 → 125 / "1,500", dp=0 → 1500
+     * 비었거나 숫자가 아니거나, 음수이거나 99999 를 넘으면 null.
+     */
+    fun parseSetpointToRawInt(input: String, decimalPlaces: Int): Int? {
+        val t = input.replace(",", "").replace(" ", "").trim()
+        if (t.isEmpty()) return null
+        val value = try {
+            BigDecimal(t)
+        } catch (e: NumberFormatException) {
+            return null
+        }
+        // 음수는 반올림해서 0 이 되더라도 거부한다
+        if (value < BigDecimal.ZERO) return null
+        val dp = decimalPlaces.coerceIn(0, 6)
+        val scaled = value.movePointRight(dp).setScale(0, RoundingMode.HALF_UP)
+        if (scaled < BigDecimal.ZERO) return null
+        if (scaled > BigDecimal(SETPOINT_MAX_RAW)) return null
+        return scaled.toInt()
+    }
+
     /**
      * 무게 원문(8바이트 ASCII 필드)에서 소수점 아래 자리수를 센다.
      * 소수점이 없으면 0, 과부하("--------")도 0. 예: "    0.24" → 2, "   -1.62" → 2, "   123.5" → 1
@@ -359,21 +420,36 @@ private fun startsWithHeaderPrefix(candidate: ByteArray): Boolean {
 
 /**
  * 저울이 중계기(NetEye 등)를 통해 자기에게 보낸 명령을 그대로 되돌려 보내는(echo) 경우
- * "D00KW" / "D00KZ" 같은 5바이트 조각이 CR LF 로 끝나 프레임 후보로 들어온다.
+ * "D00KW" / "D00KZ" 같은 5바이트 조각이나 접점 설정 "D00S101500" 같은 10바이트 조각이
+ * CR LF 로 끝나 프레임 후보로 들어온다.
  * 이는 오류가 아니라 명령 메아리이므로 errorCount 를 올리지 않고 조용히 버린다.
  */
 private fun isCommandEcho(candidate: ByteArray): Boolean {
-    if (candidate.size != 5) return false
-    val b0 = candidate[0].toInt()
-    val b1 = candidate[1].toInt()
-    val b2 = candidate[2].toInt()
-    val b3 = candidate[3].toInt()
-    val b4 = candidate[4].toInt()
-    if (b0 != 'D'.code) return false
-    if (b1 < '0'.code || b1 > '9'.code) return false
-    if (b2 < '0'.code || b2 > '9'.code) return false
-    if (b3 != 'K'.code) return false
-    return b4 == 'W'.code || b4 == 'Z'.code
+    if (candidate.size == 5) {
+        val b0 = candidate[0].toInt()
+        val b1 = candidate[1].toInt()
+        val b2 = candidate[2].toInt()
+        val b3 = candidate[3].toInt()
+        val b4 = candidate[4].toInt()
+        if (b0 != 'D'.code) return false
+        if (b1 < '0'.code || b1 > '9'.code) return false
+        if (b2 < '0'.code || b2 > '9'.code) return false
+        if (b3 != 'K'.code) return false
+        return b4 == 'W'.code || b4 == 'Z'.code
+    }
+    if (candidate.size == Ci200Protocol.SETPOINT_COMMAND_LENGTH) {
+        // 'D' dd 'S' step(1~6) 5자리 숫자 — 예: D00S101500
+        if (candidate[0].toInt() != 'D'.code) return false
+        if (candidate[1].toInt() !in '0'.code..'9'.code) return false
+        if (candidate[2].toInt() !in '0'.code..'9'.code) return false
+        if (candidate[3].toInt() != 'S'.code) return false
+        if (candidate[4].toInt() !in '1'.code..'6'.code) return false
+        for (i in 5 until candidate.size) {
+            if (candidate[i].toInt() !in '0'.code..'9'.code) return false
+        }
+        return true
+    }
+    return false
 }
 
 private fun resyncBuffer(input: ByteArray): ByteArray {

@@ -888,4 +888,209 @@ class Ci200ParserTest {
         assertEquals("300", WeighbridgeDb.DEFAULT_SETTINGS[WeighbridgeDb.SETTING_POLL_INTERVAL_MS])
         assertEquals("00", WeighbridgeDb.DEFAULT_SETTINGS["device_id"])
     }
+
+    // ------------------------------------------------------------------
+    // v1.0.5 CI-600A Command Mode 2 (Menu-2207 = 6) — 1·2차 접점(S1/S2) 설정값 전송
+    // 형식: 'D' + dd + 'S' + step(1~6) + 00000(5자리, 소수점 없음) + CR + LF
+    // ------------------------------------------------------------------
+
+    @Test
+    fun encodeSetpointCommandStep1AndStep2() {
+        // ID 00, 1차 접점 1500 → D00S101500\r\n (매뉴얼 예시 그대로)
+        val c1 = Ci200Protocol.encodeSetpointCommand(0, 1, 1500)
+        assertEquals(12, c1.size)
+        assertEquals("44 30 30 53 31 30 31 35 30 30 0D 0A", hex(c1))
+        assertEquals("D00S101500\r\n", String(c1, Charsets.US_ASCII))
+        assertEquals("D00S101500", Ci200Protocol.setpointCommandAscii(0, 1, 1500))
+
+        // ID 00, 2차 접점 3000 → D00S203000\r\n
+        val c2 = Ci200Protocol.encodeSetpointCommand(0, 2, 3000)
+        assertEquals(12, c2.size)
+        assertEquals("44 30 30 53 32 30 33 30 30 30 0D 0A", hex(c2))
+        assertEquals("D00S203000\r\n", String(c2, Charsets.US_ASCII))
+        assertEquals("D00S203000", Ci200Protocol.setpointCommandAscii(0, 2, 3000))
+    }
+
+    @Test
+    fun encodeSetpointCommandDeviceId11AndFiveDigitPadding() {
+        val c = Ci200Protocol.encodeSetpointCommand(11, 1, 50)
+        assertEquals(12, c.size)
+        assertEquals("D11S100050\r\n", String(c, Charsets.US_ASCII))
+        assertEquals("D11S100050", Ci200Protocol.setpointCommandAscii(11, 1, 50))
+        assertEquals("44 31 31 53 31 30 30 30 35 30 0D 0A", hex(c))
+
+        // 소수점 없는 정수 5자리 0 채움
+        assertEquals("D00S100000", Ci200Protocol.setpointCommandAscii(0, 1, 0))
+        assertEquals("D00S299999", Ci200Protocol.setpointCommandAscii(0, 2, 99999))
+        assertEquals("D07S300000", Ci200Protocol.setpointCommandAscii(7, 3, 0))
+        // step 1~6 모두 한 자리 그대로
+        assertEquals("D00S401500", Ci200Protocol.setpointCommandAscii(0, 4, 1500))
+        assertEquals("D00S501500", Ci200Protocol.setpointCommandAscii(0, 5, 1500))
+        assertEquals("D00S601500", Ci200Protocol.setpointCommandAscii(0, 6, 1500))
+        // 범위(0~99) 밖 Device ID 는 0~99 로 잘라낸다
+        assertEquals("D99S100001", Ci200Protocol.setpointCommandAscii(150, 1, 1))
+        assertEquals("D00S100001", Ci200Protocol.setpointCommandAscii(-5, 1, 1))
+    }
+
+    @Test
+    fun encodeSetpointCommandRejectsInvalidStepAndValue() {
+        val bad: List<() -> ByteArray> = listOf(
+            { Ci200Protocol.encodeSetpointCommand(0, 0, 100) },
+            { Ci200Protocol.encodeSetpointCommand(0, 7, 100) },
+            { Ci200Protocol.encodeSetpointCommand(0, -1, 100) },
+            { Ci200Protocol.encodeSetpointCommand(0, 1, -1) },
+            { Ci200Protocol.encodeSetpointCommand(0, 1, 100000) }
+        )
+        for (call in bad) {
+            var thrown = false
+            try {
+                call()
+            } catch (e: FrameException) {
+                thrown = true
+            }
+            assertTrue("expected FrameException", thrown)
+        }
+    }
+
+    @Test
+    fun parseSetpointToRawIntScalesByActiveDecimalPlaces() {
+        // 소수 자리수만큼 10^dp 를 곱해 소수점 없는 정수로 (매뉴얼: "Please input without the decimal point.")
+        assertEquals(1500, Ci200Protocol.parseSetpointToRawInt("1500", 0))
+        assertEquals(150, Ci200Protocol.parseSetpointToRawInt("1.50", 2))
+        assertEquals(125, Ci200Protocol.parseSetpointToRawInt("12.5", 1))
+        assertEquals(1500, Ci200Protocol.parseSetpointToRawInt("1,500", 0))
+        assertEquals(1500, Ci200Protocol.parseSetpointToRawInt(" 1,500 ", 0))
+        assertEquals(0, Ci200Protocol.parseSetpointToRawInt("0", 0))
+        assertEquals(99999, Ci200Protocol.parseSetpointToRawInt("99999", 0))
+        assertEquals(99999, Ci200Protocol.parseSetpointToRawInt("99.999", 3))
+        // HALF_UP 반올림
+        assertEquals(156, Ci200Protocol.parseSetpointToRawInt("1.555", 2))
+        assertEquals(1501, Ci200Protocol.parseSetpointToRawInt("1500.5", 0))
+        assertEquals(150, Ci200Protocol.parseSetpointToRawInt("1.5", 2))
+
+        // 잘못된 입력 · 음수 · 99999 초과는 null
+        assertNull(Ci200Protocol.parseSetpointToRawInt("", 0))
+        assertNull(Ci200Protocol.parseSetpointToRawInt("   ", 0))
+        assertNull(Ci200Protocol.parseSetpointToRawInt("-1", 0))
+        assertNull(Ci200Protocol.parseSetpointToRawInt("-0.01", 0))
+        assertNull(Ci200Protocol.parseSetpointToRawInt("-1.50", 2))
+        assertNull(Ci200Protocol.parseSetpointToRawInt("100000", 0))
+        assertNull(Ci200Protocol.parseSetpointToRawInt("100.000", 3))
+        assertNull(Ci200Protocol.parseSetpointToRawInt("abc", 0))
+        assertNull(Ci200Protocol.parseSetpointToRawInt("1.2.3", 2))
+
+        // 입력값 그대로 12바이트 명령까지 이어진다: dp=2, "1.50" → D00S100150\r\n
+        val raw = Ci200Protocol.parseSetpointToRawInt("1.50", 2)!!
+        assertEquals("D00S100150\r\n", String(Ci200Protocol.encodeSetpointCommand(0, 1, raw), Charsets.US_ASCII))
+    }
+
+    @Test
+    fun frameBufferSkipsSetpointCommandEchoCleanly() {
+        val raw = capturedRealFrame()
+
+        // 1) D00S101500\r\n 메아리 뒤에 실제 22바이트 프레임 — 오류 0, 프레임 1개
+        val buf1 = Ci200FrameBuffer()
+        val f1 = buf1.feedParsed(Ci200Protocol.encodeSetpointCommand(0, 1, 1500) + raw)
+        assertEquals(1, f1.size)
+        assertEquals("ST", f1[0].status)
+        assertEquals("GS", f1[0].mode)
+        assertEquals(0.24, f1[0].weight!!.toDouble(), 0.0001)
+        assertEquals(2, f1[0].decimalPlaces)
+        assertEquals(0, buf1.errorCount)
+        assertEquals(0, buf1.pending.size)
+
+        // 2) 1차·2차 메아리가 연달아 오고 1바이트씩 조각나도 그대로 파싱된다
+        val buf2 = Ci200FrameBuffer()
+        val stream = Ci200Protocol.encodeSetpointCommand(0, 1, 1500) +
+            Ci200Protocol.encodeSetpointCommand(0, 2, 3000) + raw
+        val out = ArrayList<Ci200Frame>()
+        for (b in stream) out.addAll(buf2.feedParsed(byteArrayOf(b)))
+        assertEquals(1, out.size)
+        assertEquals(0.24, out[0].weight!!.toDouble(), 0.0001)
+        assertEquals(2, out[0].decimalPlaces)
+        assertEquals(0, buf2.errorCount)
+        assertEquals(0, buf2.pending.size)
+
+        // 3) 메아리만 왔을 때 — 프레임 0개, 오류 0, 버퍼에 남는 것 없음
+        val buf3 = Ci200FrameBuffer()
+        assertEquals(0, buf3.feedParsed(Ci200Protocol.encodeSetpointCommand(0, 1, 1500)).size)
+        assertEquals(0, buf3.feedParsed(Ci200Protocol.encodeSetpointCommand(0, 2, 3000)).size)
+        assertEquals(0, buf3.errorCount)
+        assertEquals(0, buf3.pending.size)
+
+        // 4) step 이 1~6 밖인 D00S701500 은 메아리가 아니므로 오류로 센다
+        val buf4 = Ci200FrameBuffer()
+        assertEquals(0, buf4.feedParsed("D00S701500\r\n".toByteArray(Charsets.US_ASCII)).size)
+        assertEquals(1, buf4.errorCount)
+
+        // 5) 영점·중량 요청·접점 메아리가 섞여도 모두 조용히 건너뛴다
+        val buf5 = Ci200FrameBuffer()
+        val mixed = Ci200Protocol.encodeWeightRequestCommand(0) +
+            Ci200Protocol.encodeSetpointCommand(0, 1, 1500) +
+            Ci200Protocol.encodeZeroCommand(0) +
+            Ci200Protocol.encodeSetpointCommand(0, 2, 3000) + raw
+        val f5 = buf5.feedParsed(mixed)
+        assertEquals(1, f5.size)
+        assertEquals(0.24, f5[0].weight!!.toDouble(), 0.0001)
+        assertEquals(0, buf5.errorCount)
+        assertEquals(0, buf5.pending.size)
+    }
+
+    @Test
+    fun tcpServerSendDeliversSetpointCommandToLoopbackClient() {
+        val frames = CopyOnWriteArrayList<Ci200Frame>()
+        val states = CopyOnWriteArrayList<String>()
+        val server = Ci200TcpServer(
+            port = 0,
+            onFrame = { f -> frames.add(f) },
+            onState = { s -> states.add(s) }
+        )
+        server.start()
+        try {
+            assertTrue(waitFor(5000) { states.contains("listening") && server.boundPort > 0 })
+            val client = Socket("127.0.0.1", server.boundPort)
+            client.tcpNoDelay = true
+            client.soTimeout = 3000
+            try {
+                assertTrue(waitFor(5000) { states.contains("connected") })
+                val input = client.getInputStream()
+                val output = client.getOutputStream()
+
+                // 1차 접점 1500 → D00S101500\r\n 12바이트가 그대로 도착한다
+                assertTrue(server.send(Ci200Protocol.encodeSetpointCommand(0, 1, 1500)))
+                val buf1 = readExactly(input, 12)
+                assertEquals("44 30 30 53 31 30 31 35 30 30 0D 0A", hex(buf1))
+                assertEquals("D00S101500\r\n", String(buf1, Charsets.US_ASCII))
+
+                // 2차 접점 3000 → D00S203000\r\n
+                assertTrue(server.send(Ci200Protocol.encodeSetpointCommand(0, 2, 3000)))
+                val buf2 = readExactly(input, 12)
+                assertEquals("44 30 30 53 32 30 33 30 30 30 0D 0A", hex(buf2))
+
+                // CI-600A 처럼 받은 명령을 그대로 메아리한 뒤 실제 22바이트 중량 프레임을 보낸다
+                output.write(buf1)
+                output.write(buf2)
+                output.write(capturedRealFrame())
+                output.flush()
+                assertTrue("frames=${frames.size}", waitFor(5000) { frames.size == 1 })
+                assertEquals("ST", frames[0].status)
+                assertEquals(0.24, frames[0].weight!!.toDouble(), 0.0001)
+                assertEquals(2, frames[0].decimalPlaces)
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun setpointSettingDefaultsAndKeys() {
+        assertEquals("", WeighbridgeDb.DEFAULT_SETTINGS[WeighbridgeDb.SETTING_SP1_VALUE])
+        assertEquals("", WeighbridgeDb.DEFAULT_SETTINGS[WeighbridgeDb.SETTING_SP2_VALUE])
+        assertEquals("sp1_value", WeighbridgeDb.SETTING_SP1_VALUE)
+        assertEquals("sp2_value", WeighbridgeDb.SETTING_SP2_VALUE)
+        assertEquals("1", WeighbridgeDb.DEFAULT_SETTINGS["command_mode_poll"])
+        assertEquals("00", WeighbridgeDb.DEFAULT_SETTINGS["device_id"])
+    }
 }

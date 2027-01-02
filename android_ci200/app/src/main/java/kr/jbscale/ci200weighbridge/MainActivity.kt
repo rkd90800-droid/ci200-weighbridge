@@ -83,10 +83,10 @@ class MainActivity : AppCompatActivity() {
     private var pollRunning: Boolean = false
     private var pollThread: Thread? = null
 
-    /** 중량 요청(D{dd}KW)·영점 명령(D{dd}KZ) 송신 순서를 지키는 잠금 (충돌 방지). */
+    /** 중량 요청(D{dd}KW)·영점 명령(D{dd}KZ)·접점 설정(D{dd}S…) 송신 순서를 지키는 잠금 (충돌 방지). */
     private val pollLock = Any()
 
-    /** 영점 명령을 보낸 뒤 이 시각까지는 D{dd}KW 폴링을 멈춘다 (System.currentTimeMillis 기준). */
+    /** 영점·접점 설정 명령을 보낸 뒤 이 시각까지는 D{dd}KW 폴링을 멈춘다 (System.currentTimeMillis 기준). */
     private var pollPausedUntil: Long = 0L
 
     /** 폴링으로 보낸 중량 요청(D{dd}KW) 횟수 — 수신 모니터 요약 줄에 조용히 표시한다. */
@@ -295,6 +295,25 @@ class MainActivity : AppCompatActivity() {
     fun sendZeroCommand(deviceId: Int, onResult: (Boolean) -> Unit) {
         val bytes = Ci200Protocol.encodeZeroCommand(deviceId)
         val ascii = Ci200Protocol.zeroCommandAscii(deviceId)
+        sendControlCommand(bytes, ascii, onResult)
+    }
+
+    /**
+     * CI-600 접점 설정값 명령(D{dd}S{step}{5자리} CR LF)을 현재 활성 소켓으로 보낸다 (v1.0.5).
+     * 영점(D{dd}KZ)과 똑같은 충돌 방지 창(pollLock + 500ms 폴링 정지) 안에서 보낸다.
+     */
+    fun sendSetpointCommand(deviceId: Int, step: Int, rawIntValue: Int, onResult: (Boolean) -> Unit) {
+        val bytes = Ci200Protocol.encodeSetpointCommand(deviceId, step, rawIntValue)
+        val ascii = Ci200Protocol.setpointCommandAscii(deviceId, step, rawIntValue)
+        sendControlCommand(bytes, ascii, onResult)
+    }
+
+    /**
+     * 영점·접점 설정 같은 제어 명령을 활성 소켓으로 보내는 공통 경로.
+     * 보내기 전에 pollPausedUntil 을 세워 그 동안 D{dd}KW 폴링이 끼어들지 못하게 한다.
+     * 보낸 바이트는 수신 모니터에 TX 줄로 남긴다.
+     */
+    private fun sendControlCommand(bytes: ByteArray, ascii: String, onResult: (Boolean) -> Unit) {
         val server = if (!isSimMode && isTcpServerMode) tcpServer else null
         val client = if (!isSimMode && !isTcpServerMode) tcpClient else null
         val gen = sourceGen
@@ -303,9 +322,9 @@ class MainActivity : AppCompatActivity() {
             mainHandler.post { onResult(false) }
             return
         }
-        // 충돌 방지: D{dd}KZ 가 저울에 처리되는 동안 D{dd}KW 폴링을 잠시 멈춘다
+        // 충돌 방지: 제어 명령이 저울에 처리되는 동안 D{dd}KW 폴링을 잠시 멈춘다
         synchronized(pollLock) {
-            pollPausedUntil = System.currentTimeMillis() + ZERO_POLL_PAUSE_MS
+            pollPausedUntil = System.currentTimeMillis() + COMMAND_POLL_PAUSE_MS
         }
         txExecutor.execute {
             val sent = try {
@@ -325,6 +344,12 @@ class MainActivity : AppCompatActivity() {
                 onResult(sent)
             }
         }
+    }
+
+    /** 시뮬레이터 모드에서 접점 설정값 전송을 눌렀을 때 수신 모니터에 미리보기만 남긴다 (실제 저울 없음). */
+    fun previewSetpointSimulator(deviceId: Int, step: Int, rawIntValue: Int) {
+        val ascii = Ci200Protocol.setpointCommandAscii(deviceId, step, rawIntValue)
+        appendEvent("시뮬레이터: ${step}차 접점 전송 미리보기 ($ascii)")
     }
 
     // ------------------------------------------------------------------
@@ -393,7 +418,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * intervalMs 마다 D{dd}KW 를 보내 저울의 22바이트 중량 프레임을 유도한다 (백그라운드 스레드).
-     * sendZeroCommand() 가 pollPausedUntil 을 세우면 그 동안은 보내지 않는다 — D{dd}KZ 와 겹치지 않는다.
+     * sendZeroCommand()·sendSetpointCommand() 가 pollPausedUntil 을 세우면 그 동안은 보내지 않는다 — 제어 명령과 겹치지 않는다.
      * 송신(D00KW)은 수신 모니터에 남기지 않고 pollCount 로만 조용히 센다.
      */
     private fun pollLoop(
@@ -615,7 +640,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val MONITOR_MAX_ENTRIES = 150
 
-        /** 영점 명령(D{dd}KZ) 송신 후 중량 요청(D{dd}KW)을 멈춰 두는 시간 — 저울이 영점을 처리할 시간. */
-        private const val ZERO_POLL_PAUSE_MS = 500L
+        /** 영점(D{dd}KZ)·접점 설정(D{dd}S…) 명령 송신 후 중량 요청(D{dd}KW)을 멈춰 두는 시간 — 저울이 명령을 처리할 시간. */
+        private const val COMMAND_POLL_PAUSE_MS = 500L
     }
 }

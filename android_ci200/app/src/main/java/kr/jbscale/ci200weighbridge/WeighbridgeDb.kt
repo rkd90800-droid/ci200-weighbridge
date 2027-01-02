@@ -713,6 +713,10 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
         // v1.0.4: F31=4 명령 모드 중량 자동 요청(D{dd}KW) 설정 키
         const val SETTING_COMMAND_MODE_POLL = "command_mode_poll"
         const val SETTING_POLL_INTERVAL_MS = "poll_interval_ms"
+
+        // v1.0.5: CI-600 접점 설정(S1/S2) 마지막 입력값 — 앱을 꺼도 남는다
+        const val SETTING_SP1_VALUE = "sp1_value"
+        const val SETTING_SP2_VALUE = "sp2_value"
         const val DEFAULT_POLL_INTERVAL_MS = 300L
         const val MIN_POLL_INTERVAL_MS = 150L
         const val MAX_POLL_INTERVAL_MS = 2000L
@@ -738,6 +742,9 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
             "command_mode_poll" to "1",
             // 중량 요청 주기 (ms, 150~2000 으로 제한)
             "poll_interval_ms" to "300",
+            // CI-600 1·2차 접점 설정(S1/S2) 마지막 입력값 (예: "1500" / "3000", 빈 값이면 미입력)
+            SETTING_SP1_VALUE to "",
+            SETTING_SP2_VALUE to "",
             // 소수점 자리수: AUTO(연결된 CI-200 표시를 그대로 따라감) / 0 / 1 / 2 / 3
             "decimal_places" to "AUTO",
             // 마지막으로 수신한 CI-200 프레임의 무게 필드에서 감지한 소수 자리수 (AUTO 의 기준값)
