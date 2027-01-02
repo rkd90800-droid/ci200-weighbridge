@@ -182,16 +182,16 @@ object Ci200Protocol {
         if (bytes[8] != COMMA) throw FrameException("missing comma after lamp byte")
 
         val weightField = bytes.copyOfRange(9, 17)
-        val unitField: ByteArray = if (bytes.size == FRAME_LENGTH - 2) {
-            // 표준 22바이트: [17]=공백 구분자, [18:20]=단위
-            if (bytes[17] != SPACE && bytes[18] != SPACE) {
-                // 17번째가 공백이 아니면 단위가 [17:19] 일 수도 있게 허용
-                bytes.copyOfRange(17, 19)
-            } else {
-                bytes.copyOfRange(18, 20)
-            }
+        // 단위 자리([17:20]):
+        //   - 표준 CAS 22바이트(Menu-2206=1)는 [17]=구분자 공백, [18:20]=단위("kg", " g", " t").
+        //   - CI-600A Menu-2206=4 "CAS 22Bytes with relay status" 는 그 [17] 자리에
+        //     릴레이 상태 바이트(Out1~Out8, 8비트)가 와도 단위는 그대로 [18:20] 이다.
+        //     그래서 [17] 이 공백이 아니라는 이유만으로 단위 위치를 [17:19] 로 옮기지 않는다.
+        //   - [17] 에 단위가 바로 붙고 [19] 가 공백인 22바이트 변형(예: "...610.0kg \r\n")과
+        //     구분자 공백이 없는 21바이트 변형만 [17:19] 를 단위로 읽는다.
+        val unitField: ByteArray = if (bytes.size == FRAME_LENGTH - 2 && (bytes[17] == SPACE || bytes[19] != SPACE)) {
+            bytes.copyOfRange(18, 20)
         } else {
-            // 21바이트 변형: [17:19] 가 단위
             bytes.copyOfRange(17, 19)
         }
 
@@ -205,7 +205,8 @@ object Ci200Protocol {
 
         var weight: BigDecimal? = null
         if (status != "OL") {
-            val t = weightText.trim()
+            // CI-600A 매뉴얼 예시 " -  135 " 처럼 부호와 숫자 사이에 공백이 있어도 "-135" 로 읽는다.
+            val t = normalizeWeightNumber(weightText)
             if (t.isNotEmpty() && !t.all { it == '-' }) {
                 weight = try {
                     BigDecimal(t)
@@ -358,12 +359,31 @@ object Ci200Protocol {
         return scaled.toInt()
     }
 
+    /** 부호('-', '+') 바로 뒤에 붙은 공백들 — CAS CI-600A 는 마이너스 무게를 "-  135" 처럼 보낸다. */
+    private val SIGN_SPACES = Regex("^([+-])\\s+")
+
+    /**
+     * 무게 원문(8바이트 ASCII 필드)을 BigDecimal 이 읽을 수 있는 숫자 문자열로 바꾼다.
+     *
+     * CAS CI-600A 매뉴얼(9-4, Weight Data 8 byte)의 마이너스 무게는 부호와 숫자 사이가 공백이다.
+     *   135kg  → ' ' ' ' ' ' ' ' '1' '3' '5' ' '  = "    135 "
+     *   -135kg → ' ' '-' ' ' ' ' '1' '3' '5' ' '  = " -  135 "
+     * 앞뒤 공백을 지우고 부호 바로 뒤의 공백을 붙여 "-135" 로 만든다.
+     * 예) " -  135 " → "-135", "-   1.62" → "-1.62", "+  2.5" → "2.5"
+     * 숫자 사이에 공백이 낀 이상한 문자열("1 2")은 그대로 두어 BigDecimal 이 걸러 내게 한다.
+     */
+    fun normalizeWeightNumber(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return t
+        return t.replace(SIGN_SPACES, "$1").removePrefix("+")
+    }
+
     /**
      * 무게 원문(8바이트 ASCII 필드)에서 소수점 아래 자리수를 센다.
-     * 소수점이 없으면 0, 과부하("--------")도 0. 예: "    0.24" → 2, "   -1.62" → 2, "   123.5" → 1
+     * 소수점이 없으면 0, 과부하("--------")도 0. 예: "    0.24" → 2, "   -1.62" → 2, " -  1.62" → 2, "   123.5" → 1
      */
     fun countDecimalPlaces(weightText: String): Int {
-        val t = weightText.trim()
+        val t = normalizeWeightNumber(weightText)
         val dot = t.indexOf('.')
         if (dot < 0) return 0
         var count = 0

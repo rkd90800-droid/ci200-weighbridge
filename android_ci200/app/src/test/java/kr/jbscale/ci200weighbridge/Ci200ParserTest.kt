@@ -1093,4 +1093,92 @@ class Ci200ParserTest {
         assertEquals("1", WeighbridgeDb.DEFAULT_SETTINGS["command_mode_poll"])
         assertEquals("00", WeighbridgeDb.DEFAULT_SETTINGS["device_id"])
     }
+
+    // ------------------------------------------------------------------
+    // v1.0.6 CI-600A 마이너스 무게 — 부호와 숫자 사이 공백(" -  135 ")
+    // 매뉴얼 9-4 Weight Data(8 byte): 135kg = "    135 ", -135kg = " -  135 "
+    // ------------------------------------------------------------------
+
+    @Test
+    fun normalizeWeightNumberJoinsSignAndDigits() {
+        assertEquals("-135", Ci200Protocol.normalizeWeightNumber(" -  135 "))
+        assertEquals("-1.62", Ci200Protocol.normalizeWeightNumber("-   1.62"))
+        assertEquals("-0.24", Ci200Protocol.normalizeWeightNumber("-  0.24 "))
+        assertEquals("-13.5", Ci200Protocol.normalizeWeightNumber(" -  13.5"))
+        assertEquals("2.5", Ci200Protocol.normalizeWeightNumber("+  2.5"))
+        assertEquals("2.5", Ci200Protocol.normalizeWeightNumber("  +2.5 "))
+        assertEquals("135", Ci200Protocol.normalizeWeightNumber("    135 "))
+        assertEquals("-135", Ci200Protocol.normalizeWeightNumber("-135"))
+        assertEquals("", Ci200Protocol.normalizeWeightNumber("        "))
+        // 숫자 사이에 공백이 낀 문자열은 건드리지 않는다 (BigDecimal 이 거부)
+        assertEquals("1 2", Ci200Protocol.normalizeWeightNumber(" 1 2 "))
+    }
+
+    @Test
+    fun parsesCi600NegativeWeightWithSpacesBetweenSignAndDigits() {
+        // CAS CI-600A 매뉴얼 9-4 예시 그대로: -135kg → ' ' '-' ' ' ' ' '1' '3' '5' ' '
+        val f135 = frameWithWeightText(" -  135 ")
+        assertEquals("ST", f135.status)
+        assertEquals(-135.0, f135.weight!!.toDouble(), 0.0001)
+        assertEquals(0, f135.decimalPlaces)
+        assertEquals(" -  135 ", f135.weightText)
+
+        val f162 = frameWithWeightText("-   1.62")
+        assertEquals(-1.62, f162.weight!!.toDouble(), 0.0001)
+        assertEquals(2, f162.decimalPlaces)
+
+        val f024 = frameWithWeightText("-  0.24 ")
+        assertEquals(-0.24, f024.weight!!.toDouble(), 0.0001)
+        assertEquals(2, f024.decimalPlaces)
+
+        val f135d = frameWithWeightText(" -  13.5")
+        assertEquals(-13.5, f135d.weight!!.toDouble(), 0.0001)
+        assertEquals(1, f135d.decimalPlaces)
+
+        // 실제 CI-600A 에서 "-22 kg" 로 들어오던 형태 (부호 뒤 공백)
+        val f22 = frameWithWeightText(" -   22 ")
+        assertEquals(-22.0, f22.weight!!.toDouble(), 0.0001)
+        assertEquals(0, f22.decimalPlaces)
+
+        // 양수와 공백 없는 음수는 그대로
+        assertEquals(135.0, frameWithWeightText("    135 ").weight!!.toDouble(), 0.0001)
+        assertEquals(-135.0, frameWithWeightText("    -135").weight!!.toDouble(), 0.0001)
+
+        // 과부하 표시("--------") 는 숫자가 아니다
+        assertNull(frameWithWeightText("--------").weight)
+        assertNull(Ci200Protocol.parseFrame(Ci200Protocol.encodeFrame(null, "OL", "GS", 0, "kg")).weight)
+    }
+
+    @Test
+    fun relayStatusByteAtByte17KeepsUnitAndWeightParsing() {
+        // CI-600A Menu-2206=4 "CAS 22Bytes with relay status": [17] 자리에 릴레이 상태 바이트(Out1~Out8)가 온다.
+        // 예) Out1·Out3 켜짐 = 0x05
+        val body = "ST,GS," + '\u0000' + '\u00C4' + "," + " -  135 " + '\u0005' + "kg"
+        val raw = (body + "\r\n").toByteArray(Charsets.ISO_8859_1)
+        assertEquals(22, raw.size)
+        val frame = Ci200Protocol.parseFrame(raw)
+        assertEquals("kg", frame.unit)
+        assertEquals(-135.0, frame.weight!!.toDouble(), 0.0001)
+        assertEquals(0, frame.decimalPlaces)
+
+        // 릴레이 바이트가 0x7F 를 넘어도(Out8 켜짐 = 0x80) 단위는 그대로 [18:20] 에서 읽는다
+        val hi = ("ST,GS," + '\u0000' + '\u00C4' + "," + " -  135 " + '\u0080' + "kg\r\n").toByteArray(Charsets.ISO_8859_1)
+        assertEquals(0x80, hi[17].toInt() and 0xFF)
+        val f2 = Ci200Protocol.parseFrame(hi)
+        assertEquals("kg", f2.unit)
+        assertEquals(-135.0, f2.weight!!.toDouble(), 0.0001)
+
+        // 릴레이 바이트가 우연히 0x20(공백)이어도 표준 22바이트와 똑같이 읽는다
+        val sp = ("ST,GS," + '\u0000' + '\u00C4' + "," + " -  135 " + ' ' + "kg\r\n").toByteArray(Charsets.ISO_8859_1)
+        val f3 = Ci200Protocol.parseFrame(sp)
+        assertEquals("kg", f3.unit)
+        assertEquals(-135.0, f3.weight!!.toDouble(), 0.0001)
+
+        // [17] 에 단위가 바로 붙고 [19] 가 공백인 22바이트 변형은 [17:19] 를 단위로 읽는다
+        val glued = ("ST,GS," + '\u0000' + '\u00C4' + "," + "   610.0" + "kg \r\n").toByteArray(Charsets.ISO_8859_1)
+        assertEquals(22, glued.size)
+        val f4 = Ci200Protocol.parseFrame(glued)
+        assertEquals("kg", f4.unit)
+        assertEquals(610.0, f4.weight!!.toDouble(), 0.0001)
+    }
 }

@@ -568,20 +568,28 @@ class WeighFragment : Fragment() {
             return
         }
 
+        val kg = frame.weightKg?.toDouble()
         if (frame.isOverload) {
             tvWeight.text = "--------"
             styleChip(tvStatusChip, R.color.chip_red_bg, R.color.chip_red_text)
             tvStatusChip.text = "과부하"
             tvStateInfo.text = "OL — 계량할 수 없습니다"
+        } else if (kg == null) {
+            // ST/US 인데 무게 숫자를 읽지 못한 프레임 — 예전 숫자를 남겨 표시가 멈춘 것처럼 두지 않고
+            // "----" 로 비우고, 무게 원문 8바이트를 상태 줄에 보여 준다.
+            tvWeight.text = "----"
+            styleChip(tvStatusChip, R.color.chip_red_bg, R.color.chip_red_text)
+            tvStatusChip.text = "무게 오류"
+            val rawWeight = printableWeightText(frame.weightText)
+            val stateInfo = frame.status + " · 무게 원문 [" + rawWeight + "]"
+            tvStateInfo.text = stateInfo
         } else if (frame.isStable) {
-            val kg = frame.weightKg?.toDouble()
-            tvWeight.text = if (kg != null) fmtWeight(kg) else "----"
+            tvWeight.text = fmtWeight(kg)
             styleChip(tvStatusChip, R.color.chip_green_bg, R.color.chip_green_text)
             tvStatusChip.text = "안정"
             tvStateInfo.text = "ST · " + frame.unit
         } else if (frame.isUnstable) {
-            val kg = frame.weightKg?.toDouble()
-            tvWeight.text = if (kg != null) fmtWeight(kg) else "----"
+            tvWeight.text = fmtWeight(kg)
             styleChip(tvStatusChip, R.color.chip_orange_bg, R.color.chip_orange_text)
             tvStatusChip.text = "불안정"
             tvStateInfo.text = if (allowUnstableCached) "US · 허용 설정 ON" else "US · 안정 후 계량"
@@ -594,26 +602,32 @@ class WeighFragment : Fragment() {
         tvUnit.text = frame.unit.ifEmpty { "kg" }
 
         if (!manual) {
-            val liveKg = frame.weightKg?.toDouble()
             updating = true
             when (mode) {
                 Mode.FIRST -> {
-                    etWeight1.setText(if (liveKg != null) fmtWeight(liveKg) else "")
+                    etWeight1.setText(if (kg != null) fmtWeight(kg) else "")
                     etWeight2.setText("")
                 }
                 Mode.SECOND -> {
                     val rec = currentRecord
                     etWeight1.setText(if (rec != null) fmtWeight(rec.firstWeight) else "")
-                    etWeight2.setText(if (liveKg != null) fmtWeight(liveKg) else "")
+                    etWeight2.setText(if (kg != null) fmtWeight(kg) else "")
                 }
                 Mode.SINGLE -> {
-                    etWeight1.setText(if (liveKg != null) fmtWeight(liveKg) else "")
+                    etWeight1.setText(if (kg != null) fmtWeight(kg) else "")
                     etWeight2.setText("")
                 }
             }
             updating = false
         }
         recomputeDisplayNet()
+    }
+
+    /** 무게 원문 8바이트를 상태 줄에 보여 줄 수 있게 앞뒤 공백을 지우고 제어문자는 '?' 로 바꾼다. */
+    private fun printableWeightText(weightText: String): String {
+        val t = weightText.trim()
+        if (t.isEmpty()) return "(빈칸)"
+        return t.map { if (it.code < 0x20 || it.code == 0x7F) '?' else it }.joinToString("")
     }
 
     private fun buildInput(weight: Double, unstable: Boolean): WeighInput {
