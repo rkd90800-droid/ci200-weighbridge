@@ -45,6 +45,8 @@ class Ci200TcpServer(
     @Volatile
     private var generation: Int = 0
 
+    private val writeLock = Any()
+
     /** 실제로 바인딩된 포트 (port=0 으로 열었을 때 실제 임시 포트 확인용). */
     @Volatile
     var boundPort: Int = port
@@ -81,6 +83,26 @@ class Ci200TcpServer(
     }
 
     fun isRunning(): Boolean = running.get()
+
+    /**
+     * 현재 접속한 클라이언트(NetEye) 소켓으로 바이트를 전송한다. (백그라운드 스레드에서 호출할 것)
+     * 연결된 클라이언트가 없거나 쓰기에 실패하면 false 를 돌려준다.
+     */
+    fun send(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        synchronized(writeLock) {
+            val c = clientSocket ?: return false
+            return try {
+                if (c.isClosed || !c.isConnected) return false
+                val out = c.getOutputStream()
+                out.write(bytes)
+                out.flush()
+                true
+            } catch (e: IOException) {
+                false
+            }
+        }
+    }
 
     private fun closeCurrentClient() {
         val c = clientSocket

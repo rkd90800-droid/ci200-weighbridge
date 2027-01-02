@@ -158,6 +158,18 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         migrateSettingsV2(db)
+        ensureDeviceIdSetting(db)
+    }
+
+    /** v1.0.3: 원격 영점 명령에 쓰는 CI-200 Device ID(F26) 설정이 없으면 기본값 "00" 을 넣는다. */
+    private fun ensureDeviceIdSetting(db: SQLiteDatabase) {
+        try {
+            if (getRawSetting(db, "device_id") == null) {
+                putRawSetting(db, "device_id", "00")
+            }
+        } catch (e: Exception) {
+            // 기본값 보완 실패가 앱 실행을 막지 않는다
+        }
     }
 
     /**
@@ -707,6 +719,8 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
             "tcp_host" to "10.11.105.123",
             "tcp_port" to "5051",
             "allow_unstable" to "1",
+            // CI-200 F26 Device ID (00~99) — 원격 영점 명령 'D{dd}KZ' 에 사용
+            "device_id" to "00",
             // 소수점 자리수: AUTO(연결된 CI-200 표시를 그대로 따라감) / 0 / 1 / 2 / 3
             "decimal_places" to "AUTO",
             // 마지막으로 수신한 CI-200 프레임의 무게 필드에서 감지한 소수 자리수 (AUTO 의 기준값)

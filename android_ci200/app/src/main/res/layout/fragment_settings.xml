@@ -324,6 +324,29 @@
             android:textColor="@color/text_gray"
             android:textSize="11sp" />
 
+        <TextView
+            style="@style/FieldLabel"
+            android:layout_marginTop="12dp"
+            android:text="저울 Device ID (CI-200 F26 설정값, 00~99)" />
+
+        <EditText
+            android:id="@+id/etDeviceId"
+            style="@style/FieldInput"
+            android:hint="00"
+            android:imeOptions="actionDone"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLength="2" />
+
+        <TextView
+            android:id="@+id/tvDeviceIdHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:text="계량 화면의 [영점] 버튼은 이 값으로 'D + 두 자리 + KZ' 원격 명령을 보냅니다. CI-200 의 F26 과 같은 값이어야 합니다(보통 00). 명령이 안 먹으면 저울을 F31=4(명령 모드)로 두고 시험하세요."
+            android:textColor="@color/text_gray"
+            android:textSize="11sp" />
+
         <!-- 회사 정보 -->
         <TextView
             style="@style/SectionTitle"

@@ -48,6 +48,7 @@ class SettingsFragment : Fragment() {
     private lateinit var swAutoPrint: SwitchCompat
     private lateinit var spDecimalPlaces: Spinner
     private lateinit var tvDecimalHint: TextView
+    private lateinit var etDeviceId: EditText
     private lateinit var etCompanyName: EditText
     private lateinit var etCompanyPhone: EditText
     private lateinit var etCompanyFax: EditText
@@ -137,6 +138,7 @@ class SettingsFragment : Fragment() {
         swAutoPrint = view.findViewById(R.id.swAutoPrint)
         spDecimalPlaces = view.findViewById(R.id.spDecimalPlaces)
         tvDecimalHint = view.findViewById(R.id.tvDecimalHint)
+        etDeviceId = view.findViewById(R.id.etDeviceId)
         etCompanyName = view.findViewById(R.id.etCompanyName)
         etCompanyPhone = view.findViewById(R.id.etCompanyPhone)
         etCompanyFax = view.findViewById(R.id.etCompanyFax)
@@ -169,6 +171,7 @@ class SettingsFragment : Fragment() {
         val dp = (s[WeightFormat.SETTING_KEY] ?: WeightFormat.AUTO).trim().uppercase(Locale.US)
         decimalPosition = decimalValues.indexOf(dp).let { if (it >= 0) it else 0 }
         spDecimalPlaces.setSelection(decimalPosition, false)
+        etDeviceId.setText(Ci200Protocol.normalizeDeviceId(s["device_id"]))
         loading = false
         updateModeVisibility()
         refreshMyIp()
@@ -301,6 +304,9 @@ class SettingsFragment : Fragment() {
         values["show_price"] = if (swPrice.isChecked) "1" else "0"
         values["auto_print"] = if (swAutoPrint.isChecked) "1" else "0"
         values[WeightFormat.SETTING_KEY] = decimalValues.getOrElse(spDecimalPlaces.selectedItemPosition) { WeightFormat.AUTO }
+        val deviceId = Ci200Protocol.normalizeDeviceId(etDeviceId.text?.toString())
+        etDeviceId.setText(deviceId)
+        values["device_id"] = deviceId
         values["company_name"] = etCompanyName.text.toString().trim()
         values["company_phone"] = etCompanyPhone.text.toString().trim()
         values["company_fax"] = etCompanyFax.text.toString().trim()

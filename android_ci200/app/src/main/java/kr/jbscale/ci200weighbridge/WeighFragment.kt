@@ -66,6 +66,7 @@ class WeighFragment : Fragment() {
     private lateinit var btnManual: MaterialButton
     private lateinit var btnSave: MaterialButton
     private lateinit var btnReset: MaterialButton
+    private lateinit var btnZero: MaterialButton
 
     private var mode = Mode.FIRST
     private var manual = false
@@ -170,6 +171,7 @@ class WeighFragment : Fragment() {
         btnManual = view.findViewById(R.id.btnManual)
         btnSave = view.findViewById(R.id.btnSave)
         btnReset = view.findViewById(R.id.btnReset)
+        btnZero = view.findViewById(R.id.btnZero)
     }
 
     private fun setupDirectionSpinner() {
@@ -235,6 +237,26 @@ class WeighFragment : Fragment() {
         btnManual.setOnClickListener { toggleManual() }
         btnSave.setOnClickListener { onSaveClicked() }
         btnReset.setOnClickListener { resetForm(clearAll = true) }
+        btnZero.setOnClickListener { onZeroClicked() }
+    }
+
+    /** LED 판의 영점 버튼: SIM 이면 시뮬레이터를 0으로, Wi-Fi 면 CI-200 에 원격 영점 명령(D{dd}KZ)을 보낸다. */
+    private fun onZeroClicked() {
+        val act = activity as? MainActivity ?: return
+        if (act.isSimMode) {
+            act.zeroSimulator()
+            toast("시뮬레이터 영점 처리됨")
+            return
+        }
+        val deviceId = Ci200Protocol.normalizeDeviceId(db.getSetting("device_id")).toIntOrNull() ?: 0
+        act.sendZeroCommand(deviceId) { ok ->
+            if (!isAdded) return@sendZeroCommand
+            if (ok) {
+                toast("영점 명령 전송 (${Ci200Protocol.zeroCommandAscii(deviceId)})")
+            } else {
+                toast("연결된 저울이 없습니다")
+            }
+        }
     }
 
     private fun setupWatchers() {

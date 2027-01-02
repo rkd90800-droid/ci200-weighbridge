@@ -13,6 +13,8 @@ import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 data class MonitorEntry(val time: String, val text: String)
 
@@ -68,6 +70,11 @@ class MainActivity : AppCompatActivity() {
     private var tcpClient: Ci200TcpClient? = null
     private var tcpServer: Ci200TcpServer? = null
     private var sourceGen = 0
+
+    /** 원격 영점 명령 등 소켓 쓰기 전용 백그라운드 스레드 (UI 스레드에서 소켓 쓰기 금지). */
+    private val txExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "Ci200ZeroTx").apply { isDaemon = true }
+    }
 
     // ------------------------------------------------------------------
     // 수신 모니터 (설정 화면 콘솔)
@@ -224,7 +231,15 @@ class MainActivity : AppCompatActivity() {
         notifyMonitor()
     }
 
-    private fun formatRawLine(data: ByteArray): String {
+    /** 송신(TX) 바이트를 수신 모니터 콘솔에 남긴다. 예: TX 7B | D00KZ.. | 44 30 30 4B 5A 0D 0A */
+    private fun appendTx(data: ByteArray) {
+        appendMonitor(formatByteLine("TX", data))
+        notifyMonitor()
+    }
+
+    private fun formatRawLine(data: ByteArray): String = formatByteLine("RX", data)
+
+    private fun formatByteLine(tag: String, data: ByteArray): String {
         val asciiMax = minOf(data.size, 64)
         val ascii = StringBuilder()
         for (i in 0 until asciiMax) {
@@ -239,7 +254,44 @@ class MainActivity : AppCompatActivity() {
             hex.append(String.format(Locale.US, "%02X", data[i].toInt() and 0xFF))
         }
         if (data.size > hexMax) hex.append(" …")
-        return "RX ${data.size}B | $ascii | $hex"
+        return "$tag ${data.size}B | $ascii | $hex"
+    }
+
+    /** 시뮬레이터 모드에서 영점(ZERO) 요청 — 다음 프레임부터 0.0kg 안정 상태로 돌아간다. */
+    fun zeroSimulator() {
+        simulator?.zero()
+        appendEvent("영점(ZERO) 시뮬레이터 처리")
+    }
+
+    /**
+     * 원격 영점 명령(D{dd}KZ CR LF)을 현재 활성 소켓으로 보낸다.
+     * 소켓 쓰기는 반드시 백그라운드 스레드에서 수행하고, 결과는 메인 스레드 콜백으로 전달한다.
+     * 연결된 저울이 없으면 콜백에 false 를 준다.
+     */
+    fun sendZeroCommand(deviceId: Int, onResult: (Boolean) -> Unit) {
+        val bytes = Ci200Protocol.encodeZeroCommand(deviceId)
+        val ascii = Ci200Protocol.zeroCommandAscii(deviceId)
+        val server = if (!isSimMode && isTcpServerMode) tcpServer else null
+        val client = if (!isSimMode && !isTcpServerMode) tcpClient else null
+        val gen = sourceGen
+        if (server == null && client == null) {
+            appendEvent("TX 실패 — 연결된 저울이 없습니다 ($ascii)")
+            mainHandler.post { onResult(false) }
+            return
+        }
+        txExecutor.execute {
+            val sent = try {
+                if (server != null) server.send(bytes) else client?.send(bytes) ?: false
+            } catch (e: Exception) {
+                false
+            }
+            mainHandler.post {
+                if (gen == sourceGen) {
+                    if (sent) appendTx(bytes) else appendEvent("TX 실패 — 연결된 저울이 없습니다 ($ascii)")
+                }
+                onResult(sent)
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -417,6 +469,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         sourceGen++
         stopSourcesOnly()
+        txExecutor.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }

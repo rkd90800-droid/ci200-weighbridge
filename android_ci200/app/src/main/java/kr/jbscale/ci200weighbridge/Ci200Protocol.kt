@@ -1,6 +1,7 @@
 package kr.jbscale.ci200weighbridge
 
 import java.math.BigDecimal
+import java.util.Locale
 
 /**
  * CAS CI-200 (계근대용 인디케이터) 22바이트 ASCII 프레임 파서 / 인코더 / 스트림 버퍼.
@@ -245,6 +246,33 @@ object Ci200Protocol {
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * CAS CI-200A 공식 "Zero Point Key" 원격 명령을 만든다.
+     * 형식: 'D' + dd(F26 Device ID 2자리 ASCII, 00~99) + 'K' + 'Z' + CR + LF
+     * 예) Device ID 00 → "D00KZ\r\n" (44 30 30 4B 5A 0D 0A)
+     *     Device ID 11 → "D11KZ\r\n" (44 31 31 4B 5A 0D 0A) — 공식 매뉴얼 예시
+     * 범위를 벗어난 Device ID 는 0~99 로 잘라낸다.
+     */
+    fun encodeZeroCommand(deviceId: Int = 0): ByteArray {
+        val head = zeroCommandAscii(deviceId).toByteArray(Charsets.US_ASCII)
+        val out = ByteArray(head.size + 2)
+        System.arraycopy(head, 0, out, 0, head.size)
+        out[head.size] = CR
+        out[head.size + 1] = LF
+        return out
+    }
+
+    /** 영점 명령의 ASCII 부분 (예: "D00KZ"). 토스트·모니터 표시용. */
+    fun zeroCommandAscii(deviceId: Int = 0): String {
+        return String.format(Locale.US, "D%02dKZ", deviceId.coerceIn(0, 99))
+    }
+
+    /** "0" / "00" / "11" 같은 입력을 2자리 Device ID 문자열(00~99)로 정규화한다. */
+    fun normalizeDeviceId(raw: String?): String {
+        val n = raw?.trim()?.toIntOrNull() ?: 0
+        return String.format(Locale.US, "%02d", n.coerceIn(0, 99))
     }
 
     /**

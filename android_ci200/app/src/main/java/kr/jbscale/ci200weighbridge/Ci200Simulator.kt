@@ -26,6 +26,9 @@ class Ci200Simulator(
     @Volatile
     private var currentWeight: Double = 0.0
 
+    @Volatile
+    private var zeroRequested: Boolean = false
+
     fun start() {
         if (!running.compareAndSet(false, true)) return
         val t = Thread({ runLoop() }, "Ci200Simulator")
@@ -49,6 +52,12 @@ class Ci200Simulator(
 
     fun currentKg(): Double = currentWeight
 
+    /** 원격 영점(ZERO) 요청 — 다음 프레임부터 0.0kg 안정(ST) 상태로 되돌린다. */
+    fun zero() {
+        currentWeight = 0.0
+        zeroRequested = true
+    }
+
     private fun runLoop() {
         onState("sim")
         val intervalMs = (1000.0 / rateHz.coerceAtLeast(1.0)).toLong().coerceAtLeast(20L)
@@ -61,6 +70,11 @@ class Ci200Simulator(
             last = now
             cycleElapsed += dt
             val target = TARGETS[cycleIndex % TARGETS.size]
+            if (zeroRequested) {
+                zeroRequested = false
+                cycleElapsed = 0.0
+                currentWeight = 0.0
+            }
             val forced = forcedStatus
             var weight = 0.0
             var status = "ST"

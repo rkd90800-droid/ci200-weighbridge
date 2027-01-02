@@ -10,6 +10,7 @@ import java.math.BigDecimal
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -575,5 +576,160 @@ class Ci200ParserTest {
         assertEquals(10, frames[1].deviceId)
         assertEquals("US", frames[1].status)
         assertTrue(states.contains("connected"))
+    }
+
+    // ------------------------------------------------------------------
+    // v1.0.3 원격 영점(ZERO) 명령 — CAS CI-200A 공식 프로토콜
+    // 형식: 'D' + dd(F26 Device ID 2자리) + 'K' + 'Z' + CR + LF
+    // ------------------------------------------------------------------
+    private fun hex(bytes: ByteArray): String =
+        bytes.joinToString(" ") { String.format(Locale.US, "%02X", it.toInt() and 0xFF) }
+
+    @Test
+    fun encodeZeroCommandDeviceId00() {
+        val cmd = Ci200Protocol.encodeZeroCommand(0)
+        assertEquals(7, cmd.size)
+        assertEquals("44 30 30 4B 5A 0D 0A", hex(cmd))
+        assertEquals("D00KZ\r\n", String(cmd, Charsets.US_ASCII))
+        assertEquals("D00KZ", Ci200Protocol.zeroCommandAscii(0))
+    }
+
+    @Test
+    fun encodeZeroCommandDeviceId11AndBounds() {
+        val cmd = Ci200Protocol.encodeZeroCommand(11)
+        assertEquals("44 31 31 4B 5A 0D 0A", hex(cmd))
+        assertEquals("D11KZ\r\n", String(cmd, Charsets.US_ASCII))
+        // 범위(0~99) 밖은 0~99 로 잘라낸다
+        assertEquals("D99KZ", Ci200Protocol.zeroCommandAscii(150))
+        assertEquals("D00KZ", Ci200Protocol.zeroCommandAscii(-5))
+        assertEquals("44 39 39 4B 5A 0D 0A", hex(Ci200Protocol.encodeZeroCommand(150)))
+        // 설정값 정규화: "0"/"7"/"11" → 두 자리, 잘못된 값 → "00"
+        assertEquals("00", Ci200Protocol.normalizeDeviceId(null))
+        assertEquals("00", Ci200Protocol.normalizeDeviceId(""))
+        assertEquals("00", Ci200Protocol.normalizeDeviceId("0"))
+        assertEquals("07", Ci200Protocol.normalizeDeviceId("7"))
+        assertEquals("11", Ci200Protocol.normalizeDeviceId("11"))
+        assertEquals("99", Ci200Protocol.normalizeDeviceId("150"))
+    }
+
+    @Test
+    fun tcpServerSendDeliversZeroCommandToLoopbackClient() {
+        val states = CopyOnWriteArrayList<String>()
+        val server = Ci200TcpServer(
+            port = 0,
+            onFrame = {},
+            onState = { s -> states.add(s) }
+        )
+        server.start()
+        try {
+            assertTrue(waitFor(5000) { states.contains("listening") && server.boundPort > 0 })
+            val client = Socket("127.0.0.1", server.boundPort)
+            client.tcpNoDelay = true
+            client.soTimeout = 3000
+            try {
+                assertTrue(waitFor(5000) { states.contains("connected") })
+                val input = client.getInputStream()
+                // 접속한 클라이언트로 D00KZ\r\n 이 그대로 전달되어야 한다
+                assertTrue(server.send(Ci200Protocol.encodeZeroCommand(0)))
+                val buf = ByteArray(7)
+                var read = 0
+                while (read < 7) {
+                    val n = input.read(buf, read, 7 - read)
+                    assertTrue("unexpected EOF after $read bytes", n > 0)
+                    read += n
+                }
+                assertEquals("44 30 30 4B 5A 0D 0A", hex(buf))
+                // Device ID 11 → D11KZ\r\n (CAS 공식 매뉴얼 예시)
+                assertTrue(server.send(Ci200Protocol.encodeZeroCommand(11)))
+                val buf2 = ByteArray(7)
+                var read2 = 0
+                while (read2 < 7) {
+                    val n = input.read(buf2, read2, 7 - read2)
+                    assertTrue("unexpected EOF after $read2 bytes", n > 0)
+                    read2 += n
+                }
+                assertEquals("44 31 31 4B 5A 0D 0A", hex(buf2))
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun tcpServerSendReturnsFalseWithoutClient() {
+        val states = CopyOnWriteArrayList<String>()
+        val server = Ci200TcpServer(
+            port = 0,
+            onFrame = {},
+            onState = { s -> states.add(s) }
+        )
+        // 시작 전에도 예외 없이 false
+        assertFalse(server.send(Ci200Protocol.encodeZeroCommand(0)))
+        server.start()
+        try {
+            assertTrue(waitFor(5000) { states.contains("listening") && server.boundPort > 0 })
+            // 수신 대기 중(클라이언트 없음)에도 false
+            assertFalse(server.send(Ci200Protocol.encodeZeroCommand(0)))
+            // 접속 중에는 true, 끊기면 다시 false
+            val c = Socket("127.0.0.1", server.boundPort)
+            assertTrue(waitFor(5000) { states.contains("connected") })
+            assertTrue(server.send(Ci200Protocol.encodeZeroCommand(0)))
+            c.close()
+            assertTrue(waitFor(5000) { states.count { it == "listening" } >= 2 })
+            assertFalse(server.send(Ci200Protocol.encodeZeroCommand(0)))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun tcpClientSendDeliversZeroCommandToLoopbackServer() {
+        val ss = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val port = ss.localPort
+        val received = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+        val serverThread = Thread {
+            try {
+                ss.accept().use { sock ->
+                    sock.soTimeout = 3000
+                    val buf = ByteArray(7)
+                    val input = sock.getInputStream()
+                    var read = 0
+                    while (read < 7) {
+                        val n = input.read(buf, read, 7 - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    received.add(buf.copyOfRange(0, read))
+                    Thread.sleep(200)
+                }
+            } catch (e: Exception) {
+                // 서버 종료
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        val states = CopyOnWriteArrayList<String>()
+        val client = Ci200TcpClient(
+            host = "127.0.0.1",
+            port = port,
+            onFrame = {},
+            onState = { s -> states.add(s) }
+        )
+        // 연결 전에는 false
+        assertFalse(client.send(Ci200Protocol.encodeZeroCommand(0)))
+        client.start()
+        try {
+            assertTrue(waitFor(5000) { states.contains("connected") })
+            assertTrue(client.send(Ci200Protocol.encodeZeroCommand(0)))
+            val got = received.poll(5, TimeUnit.SECONDS)
+            assertNotNull("zero command not received by loopback server", got)
+            assertEquals("44 30 30 4B 5A 0D 0A", hex(got!!))
+        } finally {
+            client.stop()
+            ss.close()
+        }
     }
 }

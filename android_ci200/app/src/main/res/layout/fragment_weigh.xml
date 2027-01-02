@@ -138,12 +138,32 @@
 
             <TextView
                 android:id="@+id/tvStateInfo"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginLeft="8dp"
+                android:layout_weight="1"
                 android:text=""
                 android:textColor="@color/led_red_dim"
                 android:textSize="11sp" />
+
+            <!-- 영점 (ZERO) 버튼: SIM 이면 시뮬레이터 0, Wi-Fi 면 CI-200 원격 명령 D{dd}KZ 전송 -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnZero"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginLeft="8dp"
+                android:contentDescription="영점 (ZERO)"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingLeft="14dp"
+                android:paddingRight="14dp"
+                android:text="영점"
+                android:textColor="@color/black"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/yellow_title"
+                app:cornerRadius="8dp" />
         </LinearLayout>
     </LinearLayout>
 

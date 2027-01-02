@@ -31,6 +31,8 @@ class Ci200TcpClient(
     @Volatile
     private var socket: Socket? = null
 
+    private val writeLock = Any()
+
     fun start() {
         if (!running.compareAndSet(false, true)) return
         val t = Thread({ runLoop() }, "Ci200TcpClient")
@@ -63,6 +65,26 @@ class Ci200TcpClient(
     }
 
     fun isRunning(): Boolean = running.get()
+
+    /**
+     * 현재 연결된 서버(저울) 소켓으로 바이트를 전송한다. (백그라운드 스레드에서 호출할 것)
+     * 연결되어 있지 않거나 쓰기에 실패하면 false 를 돌려준다.
+     */
+    fun send(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        synchronized(writeLock) {
+            val s = socket ?: return false
+            return try {
+                if (s.isClosed || !s.isConnected) return false
+                val out = s.getOutputStream()
+                out.write(bytes)
+                out.flush()
+                true
+            } catch (e: IOException) {
+                false
+            }
+        }
+    }
 
     private fun runLoop() {
         val buffer = Ci200FrameBuffer()
