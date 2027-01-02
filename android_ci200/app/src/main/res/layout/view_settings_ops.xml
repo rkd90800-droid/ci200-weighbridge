@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.0.0 — 설정 탭: 운영 · 백업 · 앱 정보 카드 (화면 켜짐 유지 · 관리자 PIN · 설정 JSON 백업/복원 · A/S) -->
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="14dp"
+    app:cardBackgroundColor="@color/surface"
+    app:cardCornerRadius="16dp"
+    app:cardElevation="0dp"
+    app:strokeColor="@color/divider"
+    app:strokeWidth="1dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            style="@style/SettingsCardTitle"
+            android:text="운영 · 백업 · 앱 정보" />
+
+        <LinearLayout
+            style="@style/SettingsPrefRow"
+            android:layout_marginTop="12dp">
+
+            <TextView
+                style="@style/SettingsPrefLabel"
+                android:text="화면 켜짐 유지" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swKeepScreenOn"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/SettingsHint"
+            android:text="측정 중 화면이 꺼지지 않습니다. (기본 켜짐)" />
+
+        <LinearLayout style="@style/SettingsPrefRow">
+
+            <TextView
+                style="@style/SettingsPrefLabel"
+                android:text="관리자 PIN 잠금" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swAdminPin"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/SettingsHint"
+            android:text="켜면 설정 탭을 열 때 4자리 PIN 을 묻습니다. 기본은 꺼짐(잠기지 않음) — 앱을 다시 켜거나 '지금 설정 잠그기' 를 누르면 다시 잠깁니다." />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnLockNow"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginTop="4dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:text="지금 설정 잠그기"
+            android:textColor="@color/status_warn"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="12dp"
+            android:background="@color/divider" />
+
+        <TextView
+            style="@style/SettingsSectionLabel"
+            android:text="설정 백업 · 복원" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnBackupSettings"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="8dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="설정 백업 (JSON 공유)"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/primary_blue"
+            app:cornerRadius="12dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnRestoreSettings"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginTop="6dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="설정 복원 (JSON 불러오기)"
+            android:textColor="@color/white"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/slate_button"
+            app:cornerRadius="12dp" />
+
+        <TextView
+            style="@style/SettingsHint"
+            android:text="백업은 비어 있지 않은 모든 설정을 JSON 파일 하나로 공유합니다. 복원은 이 앱(CI-600 Monitor)의 백업 JSON 만 받아들이며, 현재 설정을 덮어 씁니다." />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="14dp"
+            android:background="@color/divider" />
+
+        <TextView
+            style="@style/SettingsSectionLabel"
+            android:text="앱 정보 · A/S" />
+
+        <TextView
+            android:id="@+id/tvAppInfoName"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="CI-600 모니터 · 버전 3.0.0"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvAppInfoCompany"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="전자저울 전북총판"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCallAs"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="8dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="A/S 전화 010-8555-5033"
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/save_emerald"
+            app:cornerRadius="12dp" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

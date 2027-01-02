@@ -2,5 +2,6 @@
 <resources>
     <string name="app_name">CI-600 모니터</string>
     <string name="tab_monitor">모니터</string>
+    <string name="tab_history">기록</string>
     <string name="tab_settings">설정</string>
 </resources>

@@ -93,6 +93,31 @@
     <color name="hero_pill_text">#CBD5E1</color>
     <color name="hero_sub_label">#D1D5DB</color>
 
+    <!-- v3.0.0 상용 납품 에디션 -->
+    <!-- 총중량 카드 저장 버튼 (에메랄드) · 보조 버튼 -->
+    <color name="save_emerald">#10B981</color>
+    <color name="save_emerald_dark">#059669</color>
+    <color name="slate_button">#334155</color>
+    <!-- 총중량 카드 안 메모 입력칸 (다크) -->
+    <color name="total_memo_bg">#1E293B</color>
+    <color name="total_memo_stroke">#334155</color>
+    <color name="total_memo_hint">#94A3B8</color>
+    <!-- 알림 배너 (긴급=빨강 · 주의=호박) -->
+    <color name="alert_high_bg">#FEE2E2</color>
+    <color name="alert_high_stroke">#F87171</color>
+    <color name="alert_high_text">#991B1B</color>
+    <color name="alert_warn_bg">#FEF3C7</color>
+    <color name="alert_warn_stroke">#F59E0B</color>
+    <color name="alert_warn_text">#92400E</color>
+    <!-- 기록 목록 상태 글자 -->
+    <color name="status_ok">#16A34A</color>
+    <color name="status_warn">#B45309</color>
+    <color name="status_error">#DC2626</color>
+    <color name="status_idle">#6B7280</color>
+    <!-- 기록 메모 배지 -->
+    <color name="memo_badge_bg">#EEF2FF</color>
+    <color name="memo_badge_text">#3730A3</color>
+
     <!-- 런처 아이콘 -->
     <color name="ic_launcher_bg">#111827</color>
 </resources>

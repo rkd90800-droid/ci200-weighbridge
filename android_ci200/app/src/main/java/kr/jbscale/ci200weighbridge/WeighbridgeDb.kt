@@ -150,6 +150,7 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_first_time ON weighings(first_time)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_weighings_second_time ON weighings(second_time)")
         ensureGraphSamplesTable(db)
+        ensureMeasurementsTable(db)
         seedSettings(db)
     }
 
@@ -162,6 +163,29 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
         migrateSettingsV2(db)
         ensureDeviceIdSetting(db)
         ensureGraphSamplesTable(db)
+        ensureMeasurementsTable(db)
+    }
+
+    /**
+     * v3.0.0: 측정 기록 테이블을 만든다 (비파괴 마이그레이션).
+     * 기존 weighings · vehicles · settings · graph_samples 테이블은 건드리지 않고 CREATE TABLE IF NOT EXISTS 만 한다.
+     * DB_VERSION 도 올리지 않아 덮어 설치(업그레이드) 때 기존 저장 설정·기록이 그대로 남는다.
+     */
+    private fun ensureMeasurementsTable(db: SQLiteDatabase) {
+        try {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS measurements (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "ts_ms INTEGER NOT NULL, " +
+                    "memo TEXT, " +
+                    "s1_label TEXT, s1_value TEXT, s1_status TEXT, " +
+                    "s2_label TEXT, s2_value TEXT, s2_status TEXT, " +
+                    "total_value TEXT, total_unit TEXT, total_status TEXT)"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_measurements_ts ON measurements(ts_ms)")
+        } catch (e: Exception) {
+            // 측정 기록 테이블 생성 실패가 앱 실행을 막지 않는다
+        }
     }
 
     /**
@@ -310,6 +334,114 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
     fun getBool(key: String, default: Boolean = false): Boolean {
         val v = (getSetting(key) ?: return default).trim().lowercase()
         return v == "1" || v == "true" || v == "yes" || v == "on" || v == "y"
+    }
+
+    // ------------------------------------------------------------------
+    // 측정 기록 (measurements) — v3.0.0
+    // ------------------------------------------------------------------
+    /** 지금 화면의 스냅샷(측정 기록) 하나를 저장한다. 저장된 row id (실패 시 -1). */
+    @Synchronized
+    fun insertMeasurement(record: MeasurementRecord): Long {
+        return try {
+            val cv = ContentValues()
+            cv.put("ts_ms", record.tsMs)
+            cv.put("memo", record.memo)
+            cv.put("s1_label", record.s1Label)
+            cv.put("s1_value", record.s1Value)
+            cv.put("s1_status", record.s1Status)
+            cv.put("s2_label", record.s2Label)
+            cv.put("s2_value", record.s2Value)
+            cv.put("s2_status", record.s2Status)
+            cv.put("total_value", record.totalValue)
+            cv.put("total_unit", record.totalUnit)
+            cv.put("total_status", record.totalStatus)
+            writableDatabase.insert("measurements", null, cv)
+        } catch (e: Exception) {
+            -1L
+        }
+    }
+
+    /** 모든 측정 기록을 최신 순으로 읽는다. */
+    @Synchronized
+    fun listMeasurements(): List<MeasurementRecord> {
+        val out = ArrayList<MeasurementRecord>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT id, ts_ms, memo, s1_label, s1_value, s1_status, s2_label, s2_value, s2_status, " +
+                    "total_value, total_unit, total_status FROM measurements ORDER BY ts_ms DESC, id DESC",
+                null
+            ).use { c ->
+                while (c.moveToNext()) out.add(cursorToMeasurement(c))
+            }
+        } catch (e: Exception) {
+            // 읽기 실패는 빈 목록으로 처리한다
+        }
+        return out
+    }
+
+    @Synchronized
+    fun getMeasurement(id: Long): MeasurementRecord? {
+        try {
+            readableDatabase.rawQuery(
+                "SELECT id, ts_ms, memo, s1_label, s1_value, s1_status, s2_label, s2_value, s2_status, " +
+                    "total_value, total_unit, total_status FROM measurements WHERE id=?",
+                arrayOf(id.toString())
+            ).use { c ->
+                if (c.moveToNext()) return cursorToMeasurement(c)
+            }
+        } catch (e: Exception) {
+            // 읽기 실패
+        }
+        return null
+    }
+
+    /** 기록 하나의 메모를 고친다. */
+    @Synchronized
+    fun updateMeasurementMemo(id: Long, memo: String): Boolean {
+        return try {
+            val cv = ContentValues()
+            cv.put("memo", memo.trim())
+            writableDatabase.update("measurements", cv, "id=?", arrayOf(id.toString())) > 0
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 기록 하나를 지운다. */
+    @Synchronized
+    fun deleteMeasurement(id: Long): Boolean {
+        return try {
+            writableDatabase.delete("measurements", "id=?", arrayOf(id.toString())) > 0
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** 저장된 측정 기록을 모두 지운다. 지운 건수를 돌려준다. */
+    @Synchronized
+    fun deleteAllMeasurements(): Int {
+        return try {
+            writableDatabase.delete("measurements", null, null)
+        } catch (e: Exception) {
+            0
+        }
+    }
+
+    private fun cursorToMeasurement(c: Cursor): MeasurementRecord {
+        return MeasurementRecord(
+            id = c.getLong(0),
+            tsMs = c.getLong(1),
+            memo = c.getString(2) ?: "",
+            s1Label = c.getString(3) ?: "",
+            s1Value = c.getString(4) ?: "",
+            s1Status = c.getString(5) ?: "",
+            s2Label = c.getString(6) ?: "",
+            s2Value = c.getString(7) ?: "",
+            s2Status = c.getString(8) ?: "",
+            totalValue = c.getString(9) ?: "",
+            totalUnit = c.getString(10) ?: "kg",
+            totalStatus = c.getString(11) ?: ""
+        )
     }
 
     // ------------------------------------------------------------------
@@ -882,7 +1014,23 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
             "company_addr" to "전북특별자치도 전주시 덕진구 만성북로 51-25, 스페이스온 지식산업센터 1층 1057호",
             "ticket_prefix" to "W",
             "unit" to "kg",
-            "price_unit" to "kg"
+            "price_unit" to "kg",
+            // ---- v3.0.0 상용 납품 에디션 ----
+            // 상호 · 연락처 커스텀 브랜딩 (강병열 팀장 기준 기본값, 설정에서 거래처별로 바꾼다)
+            BrandingSettings.KEY_APP_TITLE to BrandingSettings.DEFAULT_APP_TITLE,
+            BrandingSettings.KEY_COMPANY to BrandingSettings.DEFAULT_COMPANY,
+            BrandingSettings.KEY_PHONE to BrandingSettings.DEFAULT_PHONE,
+            BrandingSettings.KEY_TICKET_TITLE to BrandingSettings.DEFAULT_TICKET_TITLE,
+            // SP1/SP2 도달 · 과부하 · 연결 끊김 알림 — 화면 배너는 기본 켜짐, 소리는 기본 꺼짐(진동만)
+            "alarm_enabled" to "1",
+            "alarm_vibrate" to "1",
+            "alarm_sound" to "0",
+            "alarm_conn_loss" to "1",
+            // 화면 켜짐 유지 — 기본 켜짐
+            "keep_screen_on" to "1",
+            // 관리자 PIN 잠금 — 기본 꺼짐(덮어 설치한 사용자가 잠기지 않도록)
+            "admin_pin_enabled" to "0",
+            "admin_pin_code" to ""
         )
     }
 }

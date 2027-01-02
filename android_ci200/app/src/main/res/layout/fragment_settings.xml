@@ -32,6 +32,24 @@
             android:layout_marginTop="14dp"
             android:orientation="vertical" />
 
+        <!-- v3.0.0: 알림 설정 -->
+        <include
+            layout="@layout/view_settings_alarm"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <!-- v3.0.0: 업체 · 전표 브랜딩 -->
+        <include
+            layout="@layout/view_settings_branding"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <!-- v3.0.0: 운영 · 백업 · 앱 정보 -->
+        <include
+            layout="@layout/view_settings_ops"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
         <!-- 통신 모니터 -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.0.0: FileProvider 로 공유하는 파일은 앱 캐시 exports/ 폴더 하나뿐이다 (CSV · 설정 JSON 백업) -->
+<paths>
+    <cache-path
+        name="exports"
+        path="exports/" />
+</paths>

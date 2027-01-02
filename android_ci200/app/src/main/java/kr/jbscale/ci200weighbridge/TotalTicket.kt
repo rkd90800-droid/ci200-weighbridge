@@ -60,6 +60,8 @@ data class TotalTicketData(
          *   유효하지 않으면 그대로 `미연결` · `미사용` · `대기` · `과부하` · `오류`.
          * - 합계가 없으면(단위 불일치·과부하·오류·연결 대기) `totalValue = "----"`, `totalAvailable = false`.
          * - [timestampMs] 는 millis epoch, [timeZone] 은 기본적으로 기기 시간대(Asia/Seoul).
+         * - v3.0.0: [ticketTitle] · [footer] 는 설정의 업체 브랜딩([BrandingSettings])에서 온다.
+         *   기본값은 기존 전표와 같아(v2.2.0 테스트·동작 유지) 브랜딩을 안 넘기면 그대로다.
          */
         fun build(
             label1: String,
@@ -68,7 +70,9 @@ data class TotalTicketData(
             r2: ScaleReading,
             timestampMs: Long,
             timeZone: TimeZone = TimeZone.getDefault(),
-            locale: Locale = Locale.KOREA
+            locale: Locale = Locale.KOREA,
+            ticketTitle: String = TITLE,
+            footer: String = FOOTER
         ): TotalTicketData {
             val result = DualWeightSum.compute(label1, r1, label2, r2)
             val total = result.total
@@ -78,7 +82,7 @@ data class TotalTicketData(
                 result.pillText
             }
             return TotalTicketData(
-                title = TITLE,
+                title = ticketTitle.trim().ifEmpty { TITLE },
                 dateTime = formatDateTime(timestampMs, timeZone, locale),
                 scale1Label = label1,
                 scale1Value = describeScale(r1, result.scale1),
@@ -88,7 +92,7 @@ data class TotalTicketData(
                 totalValue = if (total != null) "${result.totalText} ${result.unit}" else NO_VALUE,
                 totalNote = note,
                 totalAvailable = total != null,
-                footer = FOOTER
+                footer = footer
             )
         }
 

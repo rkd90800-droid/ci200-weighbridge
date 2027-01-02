@@ -1,12 +1,19 @@
 package kr.jbscale.ci200weighbridge
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.text.InputFilter
+import android.text.InputType
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -14,18 +21,26 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import com.google.android.material.button.MaterialButton
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
- * 설정 탭 (v2.1.0) — 저울 1 · 저울 2 를 각각 독립된 카드로 설정한다.
+ * 설정 탭 (v3.0.0) — 저울 1 · 저울 2 를 각각 독립된 카드로 설정하고, 납품용 기능을 더한다.
  *  1. **저울 1 설정** — 이름 · TCP 서버/클라이언트 · IP/포트 · 내 폰 IP · Device ID · 소수점 자리수 · F31=4 폴링 · 시뮬레이터 · 연결
  *     (v2.0.0 의 저장 키를 그대로 쓰므로 덮어 설치해도 기존 `14.5.175.83:45051` 설정이 살아 있다)
  *  2. **저울 2 설정** — 같은 항목 + `사용` 스위치 + 공유기 포트포워딩 팁 (`s2_*` 키로 완전 분리)
- *  3. **통신 모니터** — `저울 1` | `저울 2` 필터 pill · 로그 지우기 · 접기/펼치기
+ *  3. **알림 설정** (v3.0.0) — 알림 사용 (화면 배너) · 진동 · 소리(짧은 비프) · 연결 끊김/수신 정지
+ *  4. **업체 · 전표 브랜딩** (v3.0.0) — 앱 제목 · 상호 · A/S 전화 · 전표 제목을 저장해 앱 바 · 전표 · 공유 · CSV 에 바로 반영
+ *  5. **운영 · 백업 · 앱 정보** (v3.0.0) — 화면 켜짐 유지 · 관리자 PIN 잠금 · 설정 JSON 백업/복원 · 앱 정보/A/S 전화
+ *  6. **통신 모니터** — `저울 1` | `저울 2` 필터 pill · 로그 지우기 · 접기/펼치기
  */
 class SettingsFragment : Fragment() {
 
@@ -40,6 +55,36 @@ class SettingsFragment : Fragment() {
     private lateinit var btnSaveSettings: MaterialButton
     private lateinit var btnFilter1: TextView
     private lateinit var btnFilter2: TextView
+
+    // v3.0.0 — 알림 설정 카드
+    private lateinit var swAlarmEnabled: SwitchCompat
+    private lateinit var swAlarmVibrate: SwitchCompat
+    private lateinit var swAlarmSound: SwitchCompat
+    private lateinit var swAlarmConnLoss: SwitchCompat
+
+    // v3.0.0 — 업체 · 전표 브랜딩 카드
+    private lateinit var etBrandAppTitle: EditText
+    private lateinit var etBrandCompany: EditText
+    private lateinit var etBrandPhone: EditText
+    private lateinit var etBrandTicketTitle: EditText
+    private lateinit var btnSaveBranding: MaterialButton
+
+    // v3.0.0 — 운영 · 백업 · 앱 정보 카드
+    private lateinit var swKeepScreenOn: SwitchCompat
+    private lateinit var swAdminPin: SwitchCompat
+    private lateinit var btnLockNow: MaterialButton
+    private lateinit var btnBackupSettings: MaterialButton
+    private lateinit var btnRestoreSettings: MaterialButton
+    private lateinit var tvAppInfoName: TextView
+    private lateinit var tvAppInfoCompany: TextView
+    private lateinit var btnCallAs: MaterialButton
+
+    private var loadingExtra = false
+
+    /** 설정 복원: JSON 파일 고르기(ActivityResultContracts.OpenDocument). */
+    private val restoreLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onRestoreFileChosen(uri)
+    }
 
     private var monitorExpanded = true
     private var monitorChannel = ScaleConfig.SCALE1
@@ -81,7 +126,10 @@ class SettingsFragment : Fragment() {
         db = act.db
         bindViews(view)
         inflateScaleCards(view)
+        bindExtraCards(view)
         setupMonitorListeners()
+        setupExtraListeners()
+        loadExtraSettings()
         act.addStateListener(stateListener)
         act.addMonitorListener(monitorListener)
         updateConnStatuses(act)
@@ -105,6 +153,7 @@ class SettingsFragment : Fragment() {
         cards.values.forEach { it.syncEnabledFromDb() }
         updateConnStatuses(act)
         cards.values.forEach { it.refreshDecimalHint() }
+        loadExtraSettings()
         renderMonitor(true)
     }
 
@@ -195,6 +244,343 @@ class SettingsFragment : Fragment() {
         db.setSettings(values)
         toast("설정을 저장했습니다.")
         (activity as? MainActivity)?.restartAll()
+    }
+
+    // ------------------------------------------------------------------
+    // v3.0.0 — 알림 설정 · 업체 브랜딩 · 운영/백업/앱 정보 카드
+    // ------------------------------------------------------------------
+    private fun bindExtraCards(view: View) {
+        swAlarmEnabled = view.findViewById(R.id.swAlarmEnabled)
+        swAlarmVibrate = view.findViewById(R.id.swAlarmVibrate)
+        swAlarmSound = view.findViewById(R.id.swAlarmSound)
+        swAlarmConnLoss = view.findViewById(R.id.swAlarmConnLoss)
+
+        etBrandAppTitle = view.findViewById(R.id.etBrandAppTitle)
+        etBrandCompany = view.findViewById(R.id.etBrandCompany)
+        etBrandPhone = view.findViewById(R.id.etBrandPhone)
+        etBrandTicketTitle = view.findViewById(R.id.etBrandTicketTitle)
+        btnSaveBranding = view.findViewById(R.id.btnSaveBranding)
+
+        swKeepScreenOn = view.findViewById(R.id.swKeepScreenOn)
+        swAdminPin = view.findViewById(R.id.swAdminPin)
+        btnLockNow = view.findViewById(R.id.btnLockNow)
+        btnBackupSettings = view.findViewById(R.id.btnBackupSettings)
+        btnRestoreSettings = view.findViewById(R.id.btnRestoreSettings)
+        tvAppInfoName = view.findViewById(R.id.tvAppInfoName)
+        tvAppInfoCompany = view.findViewById(R.id.tvAppInfoCompany)
+        btnCallAs = view.findViewById(R.id.btnCallAs)
+    }
+
+    private fun setupExtraListeners() {
+        swAlarmEnabled.setOnCheckedChangeListener { _, checked ->
+            if (loadingExtra) return@setOnCheckedChangeListener
+            db.setSetting("alarm_enabled", if (checked) "1" else "0")
+        }
+        swAlarmVibrate.setOnCheckedChangeListener { _, checked ->
+            if (loadingExtra) return@setOnCheckedChangeListener
+            db.setSetting("alarm_vibrate", if (checked) "1" else "0")
+        }
+        swAlarmSound.setOnCheckedChangeListener { _, checked ->
+            if (loadingExtra) return@setOnCheckedChangeListener
+            db.setSetting("alarm_sound", if (checked) "1" else "0")
+        }
+        swAlarmConnLoss.setOnCheckedChangeListener { _, checked ->
+            if (loadingExtra) return@setOnCheckedChangeListener
+            db.setSetting("alarm_conn_loss", if (checked) "1" else "0")
+        }
+
+        swKeepScreenOn.setOnCheckedChangeListener { _, checked ->
+            if (loadingExtra) return@setOnCheckedChangeListener
+            db.setSetting(MainActivity.KEY_KEEP_SCREEN_ON, if (checked) "1" else "0")
+            (activity as? MainActivity)?.applyKeepScreenOn()
+            toast(if (checked) "화면 켜짐 유지 켜짐" else "화면 켜짐 유지 꺼짐")
+        }
+
+        swAdminPin.setOnCheckedChangeListener { _, checked ->
+            if (loadingExtra) return@setOnCheckedChangeListener
+            if (checked) {
+                promptNewAdminPin()
+            } else {
+                db.setSetting(AdminPin.KEY_ENABLED, "0")
+                db.setSetting(AdminPin.KEY_CODE, "")
+                updateLockButton()
+                toast("관리자 PIN 잠금을 꺼습니다.")
+            }
+        }
+
+        btnLockNow.setOnClickListener {
+            (activity as? MainActivity)?.lockSettings()
+        }
+        btnSaveBranding.setOnClickListener { onSaveBrandingClicked() }
+        btnBackupSettings.setOnClickListener { onBackupSettingsClicked() }
+        btnRestoreSettings.setOnClickListener { onRestoreSettingsClicked() }
+        btnCallAs.setOnClickListener { onCallAsClicked() }
+    }
+
+    /** 알림 · 브랜딩 · 운영 카드 값을 DB 최신값으로 다시 채운다(탭을 열 때 · 설정 복원 후). */
+    private fun loadExtraSettings() {
+        if (!isAdded || !::swAlarmEnabled.isInitialized) return
+        val s = try {
+            db.getSettings()
+        } catch (e: Exception) {
+            return
+        }
+        loadingExtra = true
+        try {
+            swAlarmEnabled.isChecked = s["alarm_enabled"] != "0"
+            swAlarmVibrate.isChecked = s["alarm_vibrate"] != "0"
+            swAlarmSound.isChecked = s["alarm_sound"] == "1"
+            swAlarmConnLoss.isChecked = s["alarm_conn_loss"] != "0"
+            swKeepScreenOn.isChecked = s[MainActivity.KEY_KEEP_SCREEN_ON] != "0"
+            swAdminPin.isChecked = AdminPin.isLocked(s[AdminPin.KEY_ENABLED], s[AdminPin.KEY_CODE])
+
+            val b = BrandingSettings.from(s)
+            if (etBrandAppTitle.text.toString() != b.appTitle) etBrandAppTitle.setText(b.appTitle)
+            if (etBrandCompany.text.toString() != b.company) etBrandCompany.setText(b.company)
+            if (etBrandPhone.text.toString() != b.phone) etBrandPhone.setText(b.phone)
+            if (etBrandTicketTitle.text.toString() != b.ticketTitle) etBrandTicketTitle.setText(b.ticketTitle)
+            refreshAppInfo(b)
+        } finally {
+            loadingExtra = false
+        }
+        updateLockButton()
+    }
+
+    private fun updateLockButton() {
+        if (!::btnLockNow.isInitialized) return
+        btnLockNow.visibility = if (swAdminPin.isChecked) View.VISIBLE else View.GONE
+    }
+
+    /** `앱 정보 · A/S` — 버전 · 업체명 · 전화 버튼 글자를 현재 브랜딩으로 맞춘다. */
+    private fun refreshAppInfo(b: BrandingSettings) {
+        tvAppInfoName.text = "${b.appTitle} · 버전 ${AppInfo.VERSION_NAME} (${AppInfo.VERSION_CODE})"
+        tvAppInfoCompany.text = b.company.ifBlank { "상호 없음 — 업체 · 전표 브랜딩에서 입력하세요" }
+        val phone = b.phone.trim()
+        btnCallAs.text = if (phone.isNotEmpty()) "A/S 전화 $phone" else "A/S 전화번호 없음"
+        btnCallAs.isEnabled = phone.any { it.isDigit() }
+    }
+
+    private fun onSaveBrandingClicked() {
+        val appTitle = etBrandAppTitle.text.toString().trim().ifEmpty { BrandingSettings.DEFAULT_APP_TITLE }
+        val company = etBrandCompany.text.toString().trim()
+        val phone = etBrandPhone.text.toString().trim()
+        val ticketTitle = etBrandTicketTitle.text.toString().trim().ifEmpty { BrandingSettings.DEFAULT_TICKET_TITLE }
+        etBrandAppTitle.setText(appTitle)
+        etBrandTicketTitle.setText(ticketTitle)
+        val values = LinkedHashMap<String, String>()
+        values[BrandingSettings.KEY_APP_TITLE] = appTitle
+        values[BrandingSettings.KEY_COMPANY] = company
+        values[BrandingSettings.KEY_PHONE] = phone
+        values[BrandingSettings.KEY_TICKET_TITLE] = ticketTitle
+        db.setSettings(values)
+        val act = activity as? MainActivity
+        act?.applyBranding()
+        refreshAppInfo(BrandingSettings.from(db.getSettings()))
+        toast("업체 · 전표 브랜딩을 적용했습니다.")
+    }
+
+    private fun onCallAsClicked() {
+        val ctx = context ?: return
+        val phone = BrandingSettings.from(db.getSettings()).phone
+        val number = phone.trim().filter { it.isDigit() || it == '+' }
+        if (number.isEmpty()) {
+            toast("A/S 전화번호가 없습니다 — 업체 · 전표 브랜딩에서 입력하세요.")
+            return
+        }
+        try {
+            // ACTION_DIAL 은 다이얼 화면만 열어 준다 — CALL_PHONE 권한이 필요 없다 (사용자가 통화 버튼을 누름)
+            startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")))
+        } catch (e: Exception) {
+            toast("전화 앱을 열 수 없습니다.")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 설정 JSON 백업 · 복원 (v3.0.0)
+    // ------------------------------------------------------------------
+    private fun onBackupSettingsClicked() {
+        val ctx = context ?: return
+        val now = System.currentTimeMillis()
+        val json = SettingsBackupCodec.encode(db.getSettings(), version = AppInfo.VERSION_NAME, exportedAtMs = now)
+        val fmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+        val name = "CI600_settings_backup_${fmt.format(Date(now))}.json"
+        val count = db.getSettings().count { it.value.isNotEmpty() }
+        try {
+            val file = FileShareHelper.writeText(ctx, name, json)
+            if (FileShareHelper.share(ctx, file, "application/json", "설정 백업 공유")) {
+                toast("설정 ${count}개 항목을 JSON 으로 백업했습니다.")
+            } else {
+                toast("공유 창을 열 수 없습니다.")
+            }
+        } catch (e: Exception) {
+            toast("설정 백업 파일을 만들지 못했습니다.")
+        }
+    }
+
+    private fun onRestoreSettingsClicked() {
+        try {
+            restoreLauncher.launch(arrayOf("application/json", "*/*"))
+        } catch (e: Exception) {
+            toast("파일 선택 창을 열 수 없습니다.")
+        }
+    }
+
+    /** 고른 JSON 파일을 크기 제한하며 UTF-8 로 읽어 검증한 뒤, 확인을 받고 적용한다. */
+    private fun onRestoreFileChosen(uri: Uri) {
+        val ctx = context ?: return
+        val text: String
+        try {
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_BACKUP_FILE_BYTES) {
+                        toast("파일이 너무 큽니다 — 설정 백업 JSON 이 아닙니다.")
+                        return
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+            if (bytes == null) {
+                toast("파일을 읽지 못했습니다.")
+                return
+            }
+            text = String(bytes, Charsets.UTF_8)
+        } catch (e: Exception) {
+            toast("파일을 읽지 못했습니다.")
+            return
+        }
+
+        val backup = try {
+            SettingsBackupCodec.decode(text, WeighbridgeDb.DEFAULT_SETTINGS.keys)
+        } catch (e: IllegalArgumentException) {
+            toast("복원할 수 없습니다 — ${e.message ?: "올바른 설정 백업 JSON 이 아닙니다"}")
+            return
+        } catch (e: Exception) {
+            toast("복원할 수 없습니다 — 올바른 설정 백업 JSON 이 아닙니다")
+            return
+        }
+        if (backup.settings.isEmpty()) {
+            toast("복원할 설정 항목이 없습니다.")
+            return
+        }
+        val whenText = backup.exportedAt.ifBlank { "시각 없음" }
+        val verText = backup.version.ifBlank { "버전 없음" }
+        AlertDialog.Builder(ctx)
+            .setTitle("설정 복원")
+            .setMessage("백업 파일 ($whenText · v$verText)의 설정 ${backup.settings.size}개 항목으로 현재 설정을 덮어씁니다.\n계속할까요?")
+            .setPositiveButton("복원") { _, _ -> applyRestoredBackup(backup) }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun applyRestoredBackup(backup: SettingsBackup) {
+        if (!isAdded) return
+        db.setSettings(backup.settings)
+        // 저울 설정 카드 · 알림/브랜딩/운영 카드 · 앱 바 · 화면 유지 · 통신 채널을 바로 다시 읽는다
+        cards.values.forEach { it.reloadFromDb() }
+        loadExtraSettings()
+        (activity as? MainActivity)?.onSettingsRestored()
+        toast("설정 ${backup.settings.size}개 항목을 복원했습니다.")
+    }
+
+    // ------------------------------------------------------------------
+    // 관리자 PIN 설정 (4자리 두 번 확인)
+    // ------------------------------------------------------------------
+    private fun promptNewAdminPin() {
+        showPinInputDialog(
+            title = "관리자 PIN 설정",
+            message = "새 4자리 PIN 을 입력하세요.",
+            onCancel = { revertAdminPinSwitch() }
+        ) { first ->
+            showPinInputDialog(
+                title = "관리자 PIN 확인",
+                message = "같은 PIN 을 한 번 더 입력하세요.",
+                onCancel = { revertAdminPinSwitch() }
+            ) { second ->
+                if (first != second) {
+                    toast("PIN 이 서로 다릅니다 — 다시 설정하세요.")
+                    revertAdminPinSwitch()
+                    return@showPinInputDialog
+                }
+                db.setSetting(AdminPin.KEY_CODE, first)
+                db.setSetting(AdminPin.KEY_ENABLED, "1")
+                (activity as? MainActivity)?.unlockSettingsForSession()
+                loadingExtra = true
+                swAdminPin.isChecked = true
+                loadingExtra = false
+                updateLockButton()
+                toast("관리자 PIN 이 설정되었습니다. 설정 탭을 열 때 PIN 을 묻습니다.")
+            }
+        }
+    }
+
+    private fun revertAdminPinSwitch() {
+        if (!::swAdminPin.isInitialized) return
+        loadingExtra = true
+        swAdminPin.isChecked = false
+        loadingExtra = false
+        updateLockButton()
+    }
+
+    /** 4자리 숫자 PIN 입력 대화상자. 확인을 누르면 [onEntered], 취소·바깥 터치로 닫으면 [onCancel]. */
+    private fun showPinInputDialog(
+        title: String,
+        message: String,
+        onCancel: () -> Unit,
+        onEntered: (String) -> Unit
+    ) {
+        val ctx = context ?: return
+        val density = resources.displayMetrics.density
+        val et = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(AdminPin.LENGTH))
+            hint = "4자리 PIN"
+            gravity = Gravity.CENTER
+            textSize = 22f
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setSingleLine(true)
+        }
+        val container = FrameLayout(ctx).apply {
+            setPadding((24 * density).toInt(), (10 * density).toInt(), (24 * density).toInt(), 0)
+            addView(et, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
+        var handled = false
+        val dlg = AlertDialog.Builder(ctx)
+            .setTitle(title)
+            .setMessage(message)
+            .setView(container)
+            .setPositiveButton("확인", null)
+            .setNegativeButton("취소") { _, _ ->
+                handled = true
+                onCancel()
+            }
+            .setOnCancelListener {
+                if (!handled) {
+                    handled = true
+                    onCancel()
+                }
+            }
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val code = et.text.toString().trim()
+                if (!AdminPin.isValid(code)) {
+                    et.error = "숫자 4자리로 입력하세요"
+                    return@setOnClickListener
+                }
+                handled = true
+                dlg.dismiss()
+                onEntered(code)
+            }
+            et.requestFocus()
+        }
+        dlg.show()
     }
 
     private fun renderMonitor(force: Boolean) {
@@ -363,6 +749,12 @@ class SettingsFragment : Fragment() {
             val detected = (db.getSetting(ScaleConfig.key(index, "detected_decimals")) ?: "0").trim()
                 .toIntOrNull()?.coerceIn(0, WeightFormat.MAX_DECIMALS) ?: 0
             tvDecimalHint.text = "자동(저울 맞춤)은 이 저울 표시의 소수 자리수를 그대로 따라갑니다. (현재 감지 ${detected}자리)"
+        }
+
+        /** 설정 복원 뒤 이 저울 카드의 입력칸을 DB 값으로 다시 채운다. */
+        fun reloadFromDb() {
+            if (!isAdded) return
+            loadSettings()
         }
 
         private fun setupListeners() {
@@ -573,5 +965,8 @@ class SettingsFragment : Fragment() {
 
     companion object {
         private const val MONITOR_MAX_LINES = 25
+
+        /** 설정 복원으로 읽을 백업 JSON 파일 최대 크기(바이트). 한글 UTF-8 여유를 둑 1MB — 실제 검증은 [SettingsBackupCodec.MAX_JSON_CHARS]. */
+        private const val MAX_BACKUP_FILE_BYTES = 1024 * 1024
     }
 }

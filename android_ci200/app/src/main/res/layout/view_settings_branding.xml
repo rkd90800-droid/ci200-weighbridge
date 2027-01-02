@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3.0.0 — 설정 탭: 업체 · 전표 브랜딩 카드 (상호 · 연락처 · 전표 제목) -->
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="14dp"
+    app:cardBackgroundColor="@color/surface"
+    app:cardCornerRadius="16dp"
+    app:cardElevation="0dp"
+    app:strokeColor="@color/divider"
+    app:strokeWidth="1dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            style="@style/SettingsCardTitle"
+            android:text="업체 · 전표 브랜딩" />
+
+        <TextView
+            style="@style/SettingsHint"
+            android:text="앱 상단 제목 · A4 전표 · 공유 글 · CSV 머리말에 바로 반영됩니다. 다른 거래처에 납품할 때 그 업체 정보로 바꾸세요." />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="앱 제목" />
+
+        <EditText
+            android:id="@+id/etBrandAppTitle"
+            style="@style/SettingsInput"
+            android:hint="CI-600 모니터"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:maxLength="30" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="상호 (업체명)" />
+
+        <EditText
+            android:id="@+id/etBrandCompany"
+            style="@style/SettingsInput"
+            android:hint="전자저울 전북총판"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:maxLength="40" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="A/S 전화번호" />
+
+        <EditText
+            android:id="@+id/etBrandPhone"
+            style="@style/SettingsInput"
+            android:hint="010-8555-5033"
+            android:importantForAutofill="no"
+            android:inputType="phone"
+            android:maxLength="24" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="전표 제목" />
+
+        <EditText
+            android:id="@+id/etBrandTicketTitle"
+            style="@style/SettingsInput"
+            android:hint="중량 측정 전표"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:maxLength="30" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnSaveBranding"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="14dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="브랜딩 적용"
+            android:textColor="@color/white"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/primary_blue"
+            app:cornerRadius="12dp" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>
