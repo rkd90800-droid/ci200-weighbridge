@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- v2.1.0 — 모니터 탭: 저울 1 카드 + 저울 2 카드 + 총중량(합계) 카드 (접힌 접점 패널로 한 화면에 쏙) -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -11,24 +12,24 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingLeft="16dp"
-        android:paddingTop="14dp"
-        android:paddingRight="16dp"
-        android:paddingBottom="18dp">
+        android:paddingLeft="14dp"
+        android:paddingTop="12dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="16dp">
 
-        <!-- 연결이 끊겼을 때만 보이는 빠른 연결 배너 -->
+        <!-- 두 저울 모두 연결이 끊겼을 때만 보이는 빠른 연결 배너 -->
         <LinearLayout
             android:id="@+id/connectBanner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
+            android:layout_marginBottom="10dp"
             android:background="@drawable/bg_banner_warn"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingLeft="14dp"
-            android:paddingTop="8dp"
+            android:paddingTop="7dp"
             android:paddingRight="8dp"
-            android:paddingBottom="8dp"
+            android:paddingBottom="7dp"
             android:visibility="gone">
 
             <TextView
@@ -75,357 +76,167 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Card 1 — 현재 중량 (다크 슬레이트 히어로 카드) -->
-        <com.google.android.material.card.MaterialCardView
-            android:id="@+id/heroCard"
+        <!-- 저울 1 카드 자리 (view_scale_card.xml inflate) -->
+        <LinearLayout
+            android:id="@+id/scaleCardSlot1"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            app:cardBackgroundColor="@color/hero_bg"
-            app:cardCornerRadius="20dp"
+            android:orientation="vertical" />
+
+        <!-- 저울 2 카드 자리 -->
+        <LinearLayout
+            android:id="@+id/scaleCardSlot2"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical" />
+
+        <!-- 총중량 (합계) — 축중기 총합 표시기처럼 딥 네이비 + 스카이 강조 -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/totalCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            app:cardBackgroundColor="@color/total_bg"
+            app:cardCornerRadius="18dp"
             app:cardElevation="0dp"
-            app:strokeWidth="0dp">
+            app:strokeColor="@color/total_stroke"
+            app:strokeWidth="1.5dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="20dp">
+                android:orientation="vertical">
+
+                <!-- 은은한 강조 상단 바 -->
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="4dp"
+                    android:background="@drawable/bg_total_topbar" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:orientation="vertical"
+                    android:paddingLeft="14dp"
+                    android:paddingTop="9dp"
+                    android:paddingRight="12dp"
+                    android:paddingBottom="12dp">
 
-                    <TextView
-                        android:layout_width="0dp"
+                    <!-- 윗줄: 제목 + 정직한 상태 pill -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="현재 중량"
-                        android:textColor="@color/hero_label"
-                        android:textSize="14sp" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-                    <TextView
-                        android:id="@+id/tvStatusPill"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:paddingLeft="10dp"
-                        android:paddingTop="3dp"
-                        android:paddingRight="10dp"
-                        android:paddingBottom="3dp"
-                        android:text="대기"
-                        android:textColor="@color/hero_pill_idle_text"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="총중량 (합계)"
+                            android:textColor="@color/total_title"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/tvLastUpdate"
-                        android:layout_width="wrap_content"
+                        <TextView
+                            android:id="@+id/tvTotalPill"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:paddingLeft="9dp"
+                            android:paddingTop="2dp"
+                            android:paddingRight="9dp"
+                            android:paddingBottom="2dp"
+                            android:text="연결 대기"
+                            android:textColor="@color/hero_pill_idle_text"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- 큰 합계 숫자 + 단위 + 전체 영점 -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
-                        android:fontFamily="monospace"
-                        android:text="--:--:--"
-                        android:textColor="@color/hero_label"
+                        android:layout_marginTop="1dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvTotalWeight"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:autoSizeMaxTextSize="48sp"
+                            android:autoSizeMinTextSize="26sp"
+                            android:autoSizeStepGranularity="2sp"
+                            android:autoSizeTextType="uniform"
+                            android:fontFamily="monospace"
+                            android:gravity="start|center_vertical"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:text="----"
+                            android:textColor="@color/total_weight_idle"
+                            android:textSize="48sp"
+                            android:textStyle="bold"
+                            app:autoSizeMaxTextSize="48sp"
+                            app:autoSizeMinTextSize="26sp"
+                            app:autoSizeStepGranularity="2sp"
+                            app:autoSizeTextType="uniform" />
+
+                        <TextView
+                            android:id="@+id/tvTotalUnit"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="6dp"
+                            android:includeFontPadding="false"
+                            android:text="kg"
+                            android:textColor="@color/total_unit"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnZeroAll"
+                            android:layout_width="wrap_content"
+                            android:layout_height="38dp"
+                            android:contentDescription="전체 영점 (두 저울 영점)"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minWidth="0dp"
+                            android:paddingLeft="12dp"
+                            android:paddingRight="12dp"
+                            android:text="전체 영점"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold"
+                            app:backgroundTint="@color/zero_yellow"
+                            app:cornerRadius="12dp" />
+                    </LinearLayout>
+
+                    <!-- 축중기 총합 표시기처럼: 저울 1 346 kg + 저울 2 120 kg -->
+                    <TextView
+                        android:id="@+id/tvTotalBreakdown"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:singleLine="true"
+                        android:text="저울 1  미연결  +  저울 2  미연결"
+                        android:textColor="@color/total_breakdown"
                         android:textSize="13sp" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="bottom"
-                    android:orientation="horizontal">
 
                     <TextView
-                        android:id="@+id/tvWeight"
-                        android:layout_width="0dp"
+                        android:id="@+id/tvTotalCaption"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:autoSizeMaxTextSize="64sp"
-                        android:autoSizeMinTextSize="34sp"
-                        android:autoSizeStepGranularity="2sp"
-                        android:autoSizeTextType="uniform"
-                        android:fontFamily="monospace"
-                        android:gravity="start|bottom"
-                        android:includeFontPadding="false"
-                        android:maxLines="1"
-                        android:text="----"
-                        android:textColor="@color/hero_weight_idle"
-                        android:textSize="64sp"
+                        android:layout_marginTop="3dp"
+                        android:text=""
+                        android:textColor="@color/hero_feedback_warn"
+                        android:textSize="11sp"
                         android:textStyle="bold"
-                        app:autoSizeMaxTextSize="64sp"
-                        app:autoSizeMinTextSize="34sp"
-                        app:autoSizeStepGranularity="2sp"
-                        app:autoSizeTextType="uniform" />
-
-                    <TextView
-                        android:id="@+id/tvUnit"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:layout_marginBottom="10dp"
-                        android:includeFontPadding="false"
-                        android:text="kg"
-                        android:textColor="@color/hero_label"
-                        android:textSize="24sp"
-                        android:textStyle="bold" />
+                        android:visibility="gone" />
                 </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvSource"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:ellipsize="end"
-                    android:singleLine="true"
-                    android:text="연결 대기 중"
-                    android:textColor="@color/hero_label"
-                    android:textSize="13sp" />
-
-                <!-- 영점 버튼 -->
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnZero"
-                    android:layout_width="match_parent"
-                    android:layout_height="52dp"
-                    android:layout_marginTop="16dp"
-                    android:contentDescription="영점 (ZERO)"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:text="영점 (ZERO)"
-                    android:textColor="@color/text_primary"
-                    android:textSize="16sp"
-                    android:textStyle="bold"
-                    app:backgroundTint="@color/zero_yellow"
-                    app:cornerRadius="14dp" />
-
-                <TextView
-                    android:id="@+id/tvZeroStatus"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:text=""
-                    android:textColor="@color/hero_feedback_warn"
-                    android:textSize="13sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-        <!-- Card 2 — 접점 설정 (SP1 / SP2) -->
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            app:cardBackgroundColor="@color/surface"
-            app:cardCornerRadius="16dp"
-            app:cardElevation="0dp"
-            app:strokeColor="@color/divider"
-            app:strokeWidth="1dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="접점 설정"
-                        android:textColor="@color/text_primary"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvDeviceIdPill"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:background="@drawable/bg_pill_muted"
-                        android:fontFamily="monospace"
-                        android:paddingLeft="10dp"
-                        android:paddingTop="3dp"
-                        android:paddingRight="10dp"
-                        android:paddingBottom="3dp"
-                        android:text="ID 00"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <!-- SP1 행 -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:layout_width="52dp"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:fontFamily="monospace"
-                            android:text="SP1"
-                            android:textColor="@color/text_primary"
-                            android:textSize="15sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="1차"
-                            android:textColor="@color/text_muted"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <EditText
-                        android:id="@+id/etSp1"
-                        android:layout_width="0dp"
-                        android:layout_height="48dp"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_input"
-                        android:fontFamily="monospace"
-                        android:gravity="center_vertical"
-                        android:hint="예: 200"
-                        android:imeOptions="actionDone"
-                        android:importantForAutofill="no"
-                        android:inputType="numberDecimal"
-                        android:maxLength="8"
-                        android:paddingLeft="14dp"
-                        android:paddingTop="0dp"
-                        android:paddingRight="14dp"
-                        android:paddingBottom="0dp"
-                        android:singleLine="true"
-                        android:textColor="@color/text_primary"
-                        android:textColorHint="@color/hint_text"
-                        android:textSize="17sp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSendSp1"
-                        android:layout_width="wrap_content"
-                        android:layout_height="48dp"
-                        android:layout_marginStart="8dp"
-                        android:contentDescription="1차 접점 설정값 전송"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:minWidth="0dp"
-                        android:paddingLeft="18dp"
-                        android:paddingRight="18dp"
-                        android:text="전송"
-                        android:textColor="@color/white"
-                        android:textSize="14sp"
-                        android:textStyle="bold"
-                        app:backgroundTint="@color/primary_blue"
-                        app:cornerRadius="12dp" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvSp1Status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="60dp"
-                    android:layout_marginTop="6dp"
-                    android:text=""
-                    android:textColor="@color/feedback_warn"
-                    android:textSize="13sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-
-                <!-- SP2 행 -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:layout_width="52dp"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:fontFamily="monospace"
-                            android:text="SP2"
-                            android:textColor="@color/text_primary"
-                            android:textSize="15sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="2차"
-                            android:textColor="@color/text_muted"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <EditText
-                        android:id="@+id/etSp2"
-                        android:layout_width="0dp"
-                        android:layout_height="48dp"
-                        android:layout_marginStart="8dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_input"
-                        android:fontFamily="monospace"
-                        android:gravity="center_vertical"
-                        android:hint="예: 350"
-                        android:imeOptions="actionDone"
-                        android:importantForAutofill="no"
-                        android:inputType="numberDecimal"
-                        android:maxLength="8"
-                        android:paddingLeft="14dp"
-                        android:paddingTop="0dp"
-                        android:paddingRight="14dp"
-                        android:paddingBottom="0dp"
-                        android:singleLine="true"
-                        android:textColor="@color/text_primary"
-                        android:textColorHint="@color/hint_text"
-                        android:textSize="17sp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSendSp2"
-                        android:layout_width="wrap_content"
-                        android:layout_height="48dp"
-                        android:layout_marginStart="8dp"
-                        android:contentDescription="2차 접점 설정값 전송"
-                        android:insetTop="0dp"
-                        android:insetBottom="0dp"
-                        android:minWidth="0dp"
-                        android:paddingLeft="18dp"
-                        android:paddingRight="18dp"
-                        android:text="전송"
-                        android:textColor="@color/white"
-                        android:textSize="14sp"
-                        android:textStyle="bold"
-                        app:backgroundTint="@color/primary_blue"
-                        app:cornerRadius="12dp" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvSp2Status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="60dp"
-                    android:layout_marginTop="6dp"
-                    android:text=""
-                    android:textColor="@color/feedback_warn"
-                    android:textSize="13sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
     </LinearLayout>

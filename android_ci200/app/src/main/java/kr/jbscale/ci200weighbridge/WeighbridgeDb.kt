@@ -848,6 +848,27 @@ class WeighbridgeDb(context: Context) : SQLiteOpenHelper(context.applicationCont
             SETTING_SP2_VALUE to "",
             // 그래프 기록 주기: 실시간(기본) / 1분 / 10분 — 그래프 표본 기록에만 적용, LED 중량은 항상 실시간
             SETTING_GRAPH_INTERVAL to DEFAULT_GRAPH_INTERVAL,
+            // ---- v2.1.0 저울 2대 동시 모니터 ----
+            // 저울 1 은 위의 기존 키(tcp_mode/tcp_host/tcp_port/tcp_listen_port/device_id/decimal_places/
+            // command_mode_poll/poll_interval_ms/sp1_value/sp2_value/sim_mode)를 그대로 쓰고,
+            // 이름·사용 여부와 감지 자리수만 새 키를 쓴다.
+            "s1_enabled" to "1",
+            "s1_label" to "저울 1",
+            // 저울 2 는 s2_* 키로 완전히 분리한다 (기본: 사용 ON, 서버 대기 4002, 클라이언트 포트 45052, 시뮬레이터 OFF)
+            "s2_enabled" to "1",
+            "s2_label" to "저울 2",
+            "s2_conn_mode" to "SERVER",
+            "s2_tcp_host" to "",
+            "s2_tcp_port" to "45052",
+            "s2_server_port" to "4002",
+            "s2_device_id" to "00",
+            "s2_decimal_places" to "AUTO",
+            "s2_command_mode_poll" to "1",
+            "s2_poll_interval_ms" to "300",
+            "s2_sp1_value" to "",
+            "s2_sp2_value" to "",
+            "s2_sim_mode" to "0",
+            "s2_detected_decimals" to "0",
             // 소수점 자리수: AUTO(연결된 CI-200 표시를 그대로 따라감) / 0 / 1 / 2 / 3
             "decimal_places" to "AUTO",
             // 마지막으로 수신한 CI-200 프레임의 무게 필드에서 감지한 소수 자리수 (AUTO 의 기준값)

@@ -1,0 +1,298 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v2.1.0 — 저울 한 대 설정 카드 (fragment_settings 안에 저울 1·저울 2 용으로 두 번 inflate) -->
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    app:cardBackgroundColor="@color/surface"
+    app:cardCornerRadius="16dp"
+    app:cardElevation="0dp"
+    app:strokeColor="@color/divider"
+    app:strokeWidth="1dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvCardTitle"
+                style="@style/SettingsCardTitle"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:text="저울 1 설정" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swEnabled"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="사용"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="이름 (모니터에 표시)" />
+
+        <EditText
+            android:id="@+id/etLabel"
+            style="@style/SettingsInput"
+            android:hint="저울 1"
+            android:imeOptions="actionNext"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:maxLength="12" />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="TCP 연결 방식" />
+
+        <RadioGroup
+            android:id="@+id/rgTcpMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/rbModeServer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="TCP 서버 — 폰이 수신 대기 (NetEye가 Client일 때 · 기본)"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
+
+            <RadioButton
+                android:id="@+id/rbModeClient"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="TCP 클라이언트 — 폰이 직접 접속 (NetEye가 Server일 때)"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
+        </RadioGroup>
+
+        <!-- 내 폰 IP -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_ip_box"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="12dp"
+            android:paddingTop="4dp"
+            android:paddingRight="4dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:id="@+id/tvMyIp"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="내 폰 IP: 확인 중…"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnRefreshIp"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:text="새로고침"
+                android:textColor="@color/primary_blue"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvIpHint"
+            style="@style/SettingsHint"
+            android:text="NetEye 설정의 Client Mode Target(Server) IP 에 위 내 폰 IP 를 입력하세요." />
+
+        <!-- 서버 모드: 수신 대기 포트 -->
+        <LinearLayout
+            android:id="@+id/rowListenPort"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/SettingsLabel"
+                android:text="수신 대기 포트 (NetEye Target Port)" />
+
+            <EditText
+                android:id="@+id/etListenPort"
+                style="@style/SettingsInput"
+                android:hint="4001"
+                android:imeOptions="actionDone"
+                android:importantForAutofill="no"
+                android:inputType="number" />
+        </LinearLayout>
+
+        <!-- 클라이언트 모드: 접속할 NetEye 주소 -->
+        <LinearLayout
+            android:id="@+id/rowClientTarget"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="2"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/SettingsLabel"
+                    android:text="NetEye IP" />
+
+                <EditText
+                    android:id="@+id/etHost"
+                    style="@style/SettingsInput"
+                    android:hint="예: 14.5.175.83"
+                    android:imeOptions="actionNext"
+                    android:importantForAutofill="no"
+                    android:inputType="text" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/SettingsLabel"
+                    android:text="포트" />
+
+                <EditText
+                    android:id="@+id/etPort"
+                    style="@style/SettingsInput"
+                    android:hint="5051"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="number" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="저울 Device ID (CI-600 F26, 00~99)" />
+
+        <EditText
+            android:id="@+id/etDeviceId"
+            style="@style/SettingsInput"
+            android:hint="00"
+            android:imeOptions="actionDone"
+            android:importantForAutofill="no"
+            android:inputType="number"
+            android:maxLength="2" />
+
+        <TextView
+            style="@style/SettingsHint"
+            android:text="영점(D{dd}KZ)·중량 요청(D{dd}KW)·접점 설정(D{dd}S…) 명령의 두 자리 주소입니다. 이 저울의 F26 값과 같아야 합니다(보통 00)." />
+
+        <TextView
+            style="@style/SettingsLabel"
+            android:text="소수점 자리수" />
+
+        <Spinner
+            android:id="@+id/spDecimalPlaces"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_input"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp" />
+
+        <TextView
+            android:id="@+id/tvDecimalHint"
+            style="@style/SettingsHint"
+            android:text="자동(저울 맞춤)은 이 저울 표시의 소수 자리수를 그대로 따라갑니다." />
+
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swCommandModePoll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="F31=4 명령 모드 (중량 자동 요청)"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <TextView
+            style="@style/SettingsHint"
+            android:text="켜면 0.3초마다 D{dd}KW를 보내 실시간 중량을 받습니다. 연속 송신(F31=1)일 땐 끄세요." />
+
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swSim"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="시뮬레이터 모드 (저울 없이 시험)"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnConnect"
+                android:layout_width="wrap_content"
+                android:layout_height="46dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingLeft="18dp"
+                android:paddingRight="18dp"
+                android:text="연결"
+                android:textColor="@color/white"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/primary_blue"
+                app:cornerRadius="12dp" />
+
+            <TextView
+                android:id="@+id/tvConnStatus"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:text="연결 상태"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 저울 2 전용: 공유기 포트포워딩 팁 -->
+        <TextView
+            android:id="@+id/tvPortForwardTip"
+            style="@style/SettingsHint"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_ip_box"
+            android:padding="10dp"
+            android:text="외부 접속 시 공유기 포트포워딩 1줄 추가 — 예: 외부 45052 → 저울 2 NetEye 내부IP:5051"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <TextView
+            style="@style/SettingsHint"
+            android:layout_marginTop="12dp"
+            android:fontFamily="monospace"
+            android:text="접점·영점 명령을 쓰려면 CI-600을 Command Mode 2로 두세요.\nCOM1: Menu-2207 = 6 / COM2: Menu-2212 = 6\n접점은 소수 자리수에 맞춰 소수점 없이 정수 5자리로 나갑니다. (예: 200 → D00S100200)" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

@@ -73,6 +73,26 @@
     <color name="console_bg">#0D1117</color>
     <color name="console_text">#B9F6CA</color>
 
+
+    <!-- v2.1.0 합계(총중량) 카드 — 딥 네이비 + 스카이/에메랄드 강조 -->
+    <color name="total_bg">#0F172A</color>
+    <color name="total_stroke">#38BDF8</color>
+    <color name="total_accent">#38BDF8</color>
+    <color name="total_title">#E2E8F0</color>
+    <color name="total_weight">#FFFFFF</color>
+    <color name="total_weight_warn">#FDE68A</color>
+    <color name="total_weight_error">#FCA5A5</color>
+    <color name="total_weight_idle">#64748B</color>
+    <color name="total_unit">#93C5FD</color>
+    <color name="total_breakdown">#CBD5E1</color>
+
+    <!-- 다크 카드 안 보조 요소 (v2.1.0) -->
+    <color name="hero_divider">#1F2937</color>
+    <color name="hero_link">#93C5FD</color>
+    <color name="hero_pill_bg">#1F2937</color>
+    <color name="hero_pill_text">#CBD5E1</color>
+    <color name="hero_sub_label">#D1D5DB</color>
+
     <!-- 런처 아이콘 -->
     <color name="ic_launcher_bg">#111827</color>
 </resources>
