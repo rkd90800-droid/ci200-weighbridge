@@ -4,6 +4,16 @@
 RS-232 ↔ Wi-Fi/LTE 컨버터(NetEye S4101WD 등, TCP 소켓)를 통해 22바이트 CAS 프레임을 받아 큰 숫자로 보여 주고,
 영점(ZERO)과 1·2차 접점(SP1·SP2) 설정값을 원격으로 보낼 수 있습니다.
 
+**v2.2.1 추가 — 수신 정지 자동 복구 · 요청 간격 선택 · TCP 소켓 하드닝**:
+5G + NetEye S4101WD 에서 중량 프레임이 간헐적으로 멈추는 경우를 잡기 위해 저울별로 **수신 정지 감시기(StaleWatchdog)** 를 둡니다.
+연결은 살아 있는데(시뮬레이터·수동 연결 해제·사용 안 함이 아닌 상태) **5초(`max(5000ms, 요청 간격×5)`) 동안 유효한 중량 프레임도 명령 메아리도** 들어오지 않으면,
+그 저울 채널만 소켓을 먼저 닫고 깨끗하게 재연결합니다(다른 저울은 건드리지 않음). 재연결 시도 뒤에는 **6초 쿨다운**으로 NetEye 재연결 폭주를 막고,
+영점·인쇄·접점 명령을 보낸 뒤에는 **1.5초 유예**를 둬 명령 대기 중 오탐 재연결을 하지 않습니다.
+통신 모니터에는 `[자동 복구] 5초간 수신 없음 → 자동 재연결` 이 그 저울 필터에 남고, 복구 중에는 그 카드 상태 pill 이 호박색 **`재연결 중…`** 으로 표시되며,
+연결 상태에서 3초를 넘게 수신이 없으면 **`수신 지연`** 을 조용히 보여 줍니다. 설정 각 저울 카드의 **`요청 간격`** 에서
+`0.3초 (300ms)` · `0.5초 (500ms · 권장)` · `1초 (1000ms)` 를 고르면 즉시 저장되어 그 저울의 폴링에 바로 적용됩니다.
+TCP 소켓은 클라이언트·서버 모두 `tcpNoDelay = true` · `keepAlive = true` 로 열고, 재연결 전에 이전 소켓을 먼저 닫아 NetEye 가 이전 세션을 바로 놓게 합니다.
+
 **v2.2.0 추가 — 프린터 키(D00KB) + 합계 전표 인쇄**:
 각 저울 카드의 **`인쇄`** 버튼은 그 저울에만 CAS CI-600A Command Mode 2(`Menu-2207 = 6`) **프린터 키 `D{dd}KB\r\n`** 를 보내고,
 저울이 받은 명령을 그대로 되돌려 보내면(메아리 = ACK, `Return the received`) 카드 캡션에 **`✓ 인쇄 명령 확인 · HH:mm:ss`** 를 표시합니다(1.8초 응답 없으면 `⚠ 응답 없음 (연결·Menu-2207=6 확인)`).
@@ -18,7 +28,7 @@ RS-232 ↔ Wi-Fi/LTE 컨버터(NetEye S4101WD 등, TCP 소켓)를 통해 22바�
 **`전체 영점`** 버튼은 켜져 있고 살아 있는 저울 모두에 각자의 `D{dd}KZ` 를 보내고, 결과 확인은 각 저울 카드에 따로 표시됩니다.
 
 - 패키지 ID: `kr.jbscale.ci200weighbridge` (v1.0.8·v2.0.0과 동일 → 덮어 설치 시 저장된 연결·설정 유지)
-- 앱 이름: `CI-600 모니터` / 버전 `2.2.0` (versionCode 12)
+- 앱 이름: `CI-600 모니터` / 버전 `2.2.1` (versionCode 13)
 - 서명: 기존과 같은 debug 서명 키 (SHA-256 `7f23c4a8f983c93a4f5a0c668f9f3f0189d9af6507fcada4821367ba44472f8a`)
 - **v2.0.0 설정 자동 이관**: 저울 1 은 v2.0.0 이 저장한 기존 키(`tcp_mode`·`tcp_host`·`tcp_port`·`tcp_listen_port`·
   `device_id`·`decimal_places`·`command_mode_poll`·`poll_interval_ms`·`sp1_value`·`sp2_value`·`sim_mode`)를 그대로 씁니다.
@@ -39,8 +49,8 @@ android_ci200/
       ├─ main/java/kr/jbscale/ci200weighbridge/
       │   ├─ Ci200Protocol.kt      22바이트 CAS 프레임 파서·인코더·스트림 버퍼 (Device ID 0x2C/0x0A 안전) + 원격 영점 `D{dd}KZ` · 중량 요청 `D{dd}KW` · 접점 설정 `D{dd}S{step}{5자리}` (Menu-2207=6)
       │   ├─ CommandAck.kt         v2.0.0: 저울 명령 메아리 해석(CommandEchoParser — 공백·CR/LF·대소문자 정규화) + 대기/일치/시간초과 추적(CommandAckTracker, 1.8초)
-      │   ├─ Ci200TcpClient.kt     host:port TCP 클라이언트 (NetEye가 Server 모드일 때 · 자동 재연결 2초 · send() · onCommandEcho 콜백)
-      │   ├─ Ci200TcpServer.kt     TCP 서버 수신 대기 (NetEye S4101WD가 Client 모드일 때 · 기본 포트 4001 · 재접속 교체 · send() · onCommandEcho 콜백)
+      │   ├─ Ci200TcpClient.kt     host:port TCP 클라이언트 (NetEye가 Server 모드일 때 · 자동 재연결 2초 · keepAlive/tcpNoDelay · send() · onCommandEcho 콜백)
+      │   ├─ Ci200TcpServer.kt     TCP 서버 수신 대기 (NetEye S4101WD가 Client 모드일 때 · 기본 포트 4001 · 재접속 교체 · keepAlive/tcpNoDelay · send() · onCommandEcho 콜백)
       │   ├─ NetworkUtils.kt        폰의 현재 Wi-Fi IPv4 주소 읽기 (NetEye Target IP 입력용)
       │   ├─ Ci200Simulator.kt     저울 없이 시험하는 내장 시뮬레이터 (0→상승 US→안정 ST→하강 · zero() 영점)
       │   ├─ WeighMath.kt          실중량·감량 계산 (순수 Kotlin, DB 호환용)
@@ -49,14 +59,15 @@ android_ci200/
       │   ├─ DualWeightSum.kt      v2.1.0: 총중량 합산 순수 계산기 — BigDecimal 정확 합, 표시 자리 맞춤, 한쪽 미연결/미사용/대기/과부하/오류, 단위 불일치 거부
       │   ├─ TotalTicket.kt        v2.2.0: 전표 내용(TotalTicketData, 순수 Kotlin) — 제목·시각·저울 1/2 줄(`346 kg (안정)`·`미연결`)·총중량(`347.65 kg`)·상태 메모·꼬리말
       │   ├─ TotalTicketPrinter.kt v2.2.0: 전표 PDF 그리기(`PdfDocument` 1페이지 A4) + Android 기본 인쇄 창(`PrintManager`) — Wi-Fi/블루투스 프린터·PDF로 저장
-      │   ├─ ScaleChannel.kt       v2.1.0: 저울 한 대의 독립 통신 채널 — 소스(시뮬레이터/TCP 서버/TCP 클라이언트) · D{dd}KW 폴링 · 제어 명령 송신 · 메아리 ACK · 수신 모니터 로그 (v2.2.0: D{dd}KB 프린터 키)
+      │   ├─ StaleWatchdog.kt      v2.2.1: 수신 정지 감시 순수 Kotlin (5초 무수신 → 재연결 · 6초 쿨다운 · 1.5초 명령 유예 · 3초 수신 지연 · 요청 간격 스케일)
+      │   ├─ ScaleChannel.kt       v2.1.0: 저울 한 대의 독립 통신 채널 — 소스(시뮬레이터/TCP 서버/TCP 클라이언트) · D{dd}KW 폴링 · 제어 명령 송신 · 메아리 ACK · 수신 모니터 로그 (v2.2.0: D{dd}KB 프린터 키, v2.2.1: 자동 재연결 감시)
       │   ├─ WeighbridgeDb.kt      SQLiteOpenHelper — settings / weighings / vehicles / graph_samples (v1.x 스키마 그대로 유지, v2.1.0 기본 설정 키 추가)
       │   ├─ MainActivity.kt       흰 상단 앱 바 + 연결 배지(`2/2 연결` · `1/2 연결` · `연결 안 됨`) · 하단 2탭(모니터/설정) · 채널 2개(저울 1·저울 2) 운영
-      │   ├─ MonitorFragment.kt    v2.2.0 모니터 탭 — 저울 1 카드 · 저울 2 카드(접힌 접점 패널) · 총중량(합계) 카드 · 전체 영점 · 저울별 인쇄(D{dd}KB) · 전표 인쇄 · 빠른 연결 배너
-      │   ├─ SettingsFragment.kt   v2.1.0 설정 탭 — 저울 1 설정 카드 · 저울 2 설정 카드(사용 스위치·포트포워딩 팁) · 통신 모니터(저울 1/2 필터)
+      │   ├─ MonitorFragment.kt    v2.2.0 모니터 탭 — 저울 1 카드 · 저울 2 카드(접힌 접점 패널) · 총중량(합계) 카드 · 전체 영점 · 저울별 인쇄(D{dd}KB) · 전표 인쇄 · 빠른 연결 배너 (v2.2.1: `재연결 중…`·`수신 지연`)
+      │   ├─ SettingsFragment.kt   v2.1.0 설정 탭 — 저울 1 설정 카드 · 저울 2 설정 카드(사용 스위치·포트포워딩 팁) · 통신 모니터(저울 1/2 필터) (v2.2.1: 저울별 `요청 간격` 선택)
       │   └─ WeightGraphModel.kt   v1.0.7~1.0.8 그래프 순수 Kotlin 모델 (화면에서는 제거, 단위 테스트로만 유지)
       ├─ main/res/                 layout(activity_main · fragment_monitor · view_scale_card · fragment_settings · view_scale_settings) · values · drawable · color · menu · mipmap
-      └─ test/java/.../            Ci200ParserTest.kt(43) · CommandAckTest.kt(13) · DualWeightSumTest.kt(35) · WeightGraphModelTest.kt(19) · GraphIntervalTest.kt(24) · PrintCommandTest.kt(14) · TotalTicketTest.kt(11) = 159개
+      └─ test/java/.../            Ci200ParserTest.kt(43) · CommandAckTest.kt(13) · DualWeightSumTest.kt(35) · WeightGraphModelTest.kt(19) · GraphIntervalTest.kt(24) · PrintCommandTest.kt(14) · TotalTicketTest.kt(11) · StaleWatchdogTest.kt(13) = 172개
 ```
 
 ## 2. 화면 사용법
@@ -67,7 +78,8 @@ android_ci200/
 
 ### 모니터 탭 (두 저울 카드 + 총중량 카드가 한 화면에)
 - **저울 1 카드 · 저울 2 카드** (다크 슬레이트 `#111827`, 둥근 18dp, 각각 완전 독립)
-  - 윗줄: **`저울 1`**(이름 변경 시 그 이름) · 상태 pill(`안정` 초록 / `불안정` 호박 / `과부하`·`오류` 빨강 / `대기`·`연결 중` 회색) · 마지막 수신 시각 `HH:mm:ss`
+  - 윗줄: **`저울 1`**(이름 변경 시 그 이름) · 상태 pill(`안정` 초록 / `불안정` 호박 / `과부하`·`오류` 빨강 / `대기`·`연결 중` 회색 / v2.2.1: `수신 지연`·`재연결 중…` 호박) · 마지막 수신 시각 `HH:mm:ss`
+  - **v2.2.1 자동 복구**: 연결은 살아 있는데 5초(`max(5000ms, 요청 간격×5)`) 동안 유효한 중량 프레임·명령 메아리가 없으면 그 저울만 조용히 재연결합니다(6초 쿨다운, 명령 송신 뒤 1.5초 유예). 복구 중에는 pill 이 **`재연결 중…`**(호박) 이고, 통신 모니터에 **`[자동 복구] 5초간 수신 없음 → 자동 재연결`** 이 남습니다. 3초 넘게 수신이 없으면 재연결 전에 **`수신 지연`** 을 먼저 표시합니다.
   - 가운데: **큰 중량 숫자**(40sp, 모노스페이스, 길면 자동 축소) + `kg` · 오른쪽에 컴팩트 **`영점`**(노란 pill) · **`인쇄`**(파랑 pill, v2.2.0) · **`접점 ▾`** 토글
   - **`인쇄`**(v2.2.0): 그 저울에만 **`D{dd}KB\r\n`**(프린터 키)를 보냅니다. 저울이 명령을 그대로 되돌려 보내면 **`✓ 인쇄 명령 확인 · HH:mm:ss`**(초록 + 짧은 진동), 1.8초 안에 응답이 없으면 `⚠ 응답 없음 (연결·Menu-2207=6 확인)`, 연결된 저울이 없으면 `✗ 전송 실패 — 연결된 저울이 없습니다`. 시뮬레이터에서는 120ms 뒤 메아리를 돌려준 것으로 처리해 `… (시뮬레이터)` 로 표시합니다.
   - 아래: 연결 원본 한 줄 — `14.5.175.83:45051` / `내장 시뮬레이터` / `NetEye 접속 대기 · 포트 4002` / `미연결 · 포트 4001` 등
@@ -90,8 +102,8 @@ android_ci200/
 - **없는 것**: 중량 그래프, `기록 주기`·`보기 구간`, `1차/2차/실중량` 3단 중량판, 차량 입력 폼, 계근 버튼.
 
 ### 설정 탭
-- **저울 1 설정 카드**: 이름 · TCP 서버/클라이언트 · `내 폰 IP`(새로고침) · 수신 대기 포트 또는 NetEye IP/포트 · `저울 Device ID (F26)` · `소수점 자리수` · `F31=4 명령 모드` · `시뮬레이터 모드` · `연결`/`연결 해제` 버튼과 상태 문구.
-- **저울 2 설정 카드**: 같은 항목에 더해 헤더의 **`사용`** 스위치와 공유기 포트포워딩 팁 — **`외부 접속 시 공유기 포트포워딩 1줄 추가 — 예: 외부 45052 → 저울 2 NetEye 내부IP:5051`**. 기본값: TCP 서버 `4002`, 클라이언트 `45052`, 시뮬레이터 OFF, 사용 ON.
+- **저울 1 설정 카드**: 이름 · TCP 서버/클라이언트 · `내 폰 IP`(새로고침) · 수신 대기 포트 또는 NetEye IP/포트 · `저울 Device ID (F26)` · `소수점 자리수` · `F31=4 명령 모드` · **`요청 간격`**(v2.2.1: `0.3초 (300ms)` | `0.5초 (500ms · 권장)` | `1초 (1000ms)`, 선택 즉시 저장·폴링 반영) · `시뮬레이터 모드` · `연결`/`연결 해제` 버튼과 상태 문구.
+- **저울 2 설정 카드**: 같은 항목에 더해 헤더의 **`사용`** 스위치와 공유기 포트포워딩 팁 — **`외부 접속 시 공유기 포트포워딩 1줄 추가 — 예: 외부 45052 → 저울 2 NetEye 내부IP:5051`**. 기본값: TCP 서버 `4002`, 클라이언트 `45052`, 시뮬레이터 OFF, 사용 ON. 저장 키는 저울 1 `poll_interval_ms` · 저울 2 `s2_poll_interval_ms` 로 분리되며, 업그레이드 시 이미 저장된 값(기본 300ms 포함)은 그대로 유지됩니다.
 - **통신 모니터 카드**: **`저울 1` | `저울 2` 필터 pill** 로 저울별 로그를 따로 봅니다 · `로그 지우기`(선택한 저울) · `접기`/`펼치기` · 마지막 수신 요약 · 검정 모노스페이스 콘솔(ASCII + HEX 원시 줄, 연결 이벤트, `TX`/`RX`, `[ACK 확인]`).
 - 맨 아래 `설정 저장` 버튼 — 두 저울의 설정을 한 번에 저장하고 두 채널을 다시 시작합니다.
 
@@ -142,7 +154,7 @@ gradle -p android_ci200 testDebugUnitTest lintDebug assembleDebug
 # 결과: android_ci200/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### 단위 테스트 159개 (`Ci200ParserTest` 43 + `CommandAckTest` 13 + `DualWeightSumTest` 35 + `WeightGraphModelTest` 19 + `GraphIntervalTest` 24 + `PrintCommandTest` 14 + `TotalTicketTest` 11)
+### 단위 테스트 172개 (`Ci200ParserTest` 43 + `CommandAckTest` 13 + `DualWeightSumTest` 35 + `WeightGraphModelTest` 19 + `GraphIntervalTest` 24 + `PrintCommandTest` 14 + `TotalTicketTest` 11 + `StaleWatchdogTest` 13)
 - 22바이트 정상(ST)/불안정(US)/과부하(OL) 프레임, 음수 무게(`" -  135 "` → `-135`), Device ID `0x2C`/`0x0A`, 21바이트 변형, 릴레이 상태 바이트, 톤(t)·그램(g) 단위 kg 환산, Lamp 비트 해석
 - 무게 원문 8바이트 소수 자리수 감지와 `formatWeight`/`formatPlain` (AUTO·0~3, 천 단위 쉼표, -0.00 방지)
 - 1바이트씩 조각난 TCP 청크, CR/LF 경계 분할, 쓰레기 앞바이트 재동기화
@@ -156,8 +168,11 @@ gradle -p android_ci200 testDebugUnitTest lintDebug assembleDebug
 - 그래프 순수 모델(`WeightGraphModelTest` 19 · `GraphIntervalTest` 24): v1.0.7~1.0.8 로직 회귀 방지용으로 유지 (화면에서는 제거)
 - **v2.2.0 `PrintCommandTest` 14**: `D00KB\r\n` 7바이트(=`44 30 30 4B 42 0D 0A`) · `D11KB` · 문자열 Device ID 정규화 · 범위 밖 ID 클램프 · `D00KC`/`D11KC` · 메아리 해석(`KB`→PRINT, `KC`→TOTAL_PRINT, 소문자·공백 정규화) · 깨진 형식 거부(`D00KA`·`D0KB`·`D000KB`·`X00KB` 등) · ACK 추적에서 `D00KZ`·`D00KW`·`D00S100200`·`D00KC`·`D01KB` 와 섞이지 않고 같은 `D00KB` 만 확인 · 영점과 프린터 대기 항목이 같은 ID 에서 서로 안 섞임 · 같은 명령 연속 클릭 시 최신 우선 · 1.8초 타임아웃 · `Ci200FrameBuffer` 가 `D00KB`/`D00KC` 메아리를 오류 0으로 한 번씩 전달
 - **v2.2.0 `TotalTicketTest` 11**: 두 저울 안정(`346 kg (안정)` + `1.65 kg (안정)` → `총중량 (합계) 347.65 kg`, `✓ 양쪽 안정`) · 한 대 미연결(`216 kg`, `저울 2 미연결 (저울 1만)`, 반대 방향도) · 음수 합계(`-500+100=-400 kg`, `-1,234.5 kg` 천 단위·부호) · 단위 불일치(`kg` vs `t` → `----`, `단위 불일치 — 합산하지 않음`) · 둘 다 미연결(`연결 대기`) · 불안정(`120 kg (불안정)`, `일부 불안정`) · 과부하(`과부하`) · 미사용·대기 · 사용자 지정 저울 이름 · `yyyy-MM-dd HH:mm:ss` 시각(시간대 고정) · `0 kg`/`g` 단위
+- **v2.2.1 `StaleWatchdogTest` 13**: 정상 수신이 이어지면 절대 재연결하지 않음 · 5초 무수신 시 정확히 한 번 트리거 · 6초 쿨다운으로 재연결 폭주 방지(30초 동안 5초·11초·17초·23초·29초 5회) · 명령 송신 1.5초 유예 중 재연결 금지·이른 명령은 5초 기준을 늘리지 않음·연속 명령 유예 연장 · 시뮬레이터/일시정지/미연결은 트리거 안 함 · 연결 시 5초 시계 새로 시작 · `수신 지연` 3초 경계(3000ms false, 3001ms true) · 요청 간격 스케일(300/1000ms→5초, 2000ms→10초) · 두 채널 감시기 완전 독립 · `reset`
 
 ## 5. 알려진 한계
+
+- **v2.2.1 자동 재연결·요청 간격·KeepAlive 검증 범위**: ① 감시 판단 로직(5초 정지·6초 쿨다운·1.5초 명령 유예·3초 수신 지연·요청 간격 스케일·채널 독립)은 JVM 단위 테스트 13개(`StaleWatchdogTest`)로, ② 설정의 `요청 간격` 선택·저장·폴링 반영과 모니터 카드의 `수신 지연`·`재연결 중…` 표시, `keepAlive`/`tcpNoDelay` 설정은 코드·빌드·lint(0 errors)·`assembleDebug` 로 검증했습니다. 실제 5G + NetEye S4101WD + CI-600 현장에서 5초 정지 후 자동 재연결이 NetEye 세션을 즉시 끊고 새 연결을 받아오는지, 실제 폰에서 TCP keepalive 가 NAT 유휴 세션을 유지하는지는 실기기·실네트워크가 없어 돌려 보지 못했습니다.
 
 - **v2.2.0 프린터 키·전표 인쇄 검증 범위**: ① 프로토콜·ACK 추적·전표 내용은 단위 테스트(159개)로, ② 모니터 화면의 `인쇄`·`전표 인쇄` 버튼과 저울별 ACK 캡션(`✓ 인쇄 명령 확인 · HH:mm:ss (시뮬레이터)`), 통신 모니터 `[ACK 확인] D00KB — 인쇄 명령 적용 확인 (시뮬레이터)` 는 Robolectric 임시 스모크 테스트로, ③ 전표 그리기는 같은 캔버스 기록으로 12개 텍스트(제목·시각·저울 1/2·총중량·상태 메모·꼬리말)가 모두 그려지는지 확인했습니다. ④ 화면 배치는 Robolectric 네이티브 그래픽으로 320/360/412dp 폭에서 실제 측정·스냅샷해 새 버튼이 숫자를 짓뭉개지 않고 한 화면에 들어오는 것을 확인했습니다(360dp 이상에서 합계 48sp 유지 — 360dp 에서 `347.65` 기준 저울 카드 38sp·412dp 40sp).
 - **실제 프린터·실기기 출력은 미확인**: 실제 CI-600/CI-200 저울의 `D00KB` 인쇄 동작과 프린터 출력, 실제 폰의 Android 인쇄 창(Wi-Fi/블루투스 프린터·"PDF로 저장")은 이 환경에 프린터·에뮬레이터·실기기가 없어 돌려 보지 못했습니다. `PdfDocument` 의 네이티브 PDF 쓰기는 Robolectric 에서 돌지 않아 **PDF 바이트 생성 자체는 실기기에서 처음 확인하게 됩니다**(표준 Android API 만 사용).

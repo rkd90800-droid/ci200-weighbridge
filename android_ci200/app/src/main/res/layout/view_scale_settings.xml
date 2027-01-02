@@ -232,7 +232,25 @@
 
         <TextView
             style="@style/SettingsHint"
-            android:text="켜면 0.3초마다 D{dd}KW를 보내 실시간 중량을 받습니다. 연속 송신(F31=1)일 땐 끄세요." />
+            android:text="켜면 아래 요청 간격마다 D{dd}KW를 보내 실시간 중량을 받습니다. 연속 송신(F31=1)일 땐 끄세요." />
+
+        <!-- v2.2.1: 저울별 중량 요청 간격 (선택 즉시 저장·폴링 반영) -->
+        <TextView
+            style="@style/SettingsLabel"
+            android:layout_marginTop="12dp"
+            android:text="요청 간격 (중량 요청 주기)" />
+
+        <Spinner
+            android:id="@+id/spPollInterval"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_input"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp" />
+
+        <TextView
+            style="@style/SettingsHint"
+            android:text="F31=4 명령 모드에서 D{dd}KW를 보내는 간격입니다. 바꾸는 즉시 저장되어 이 저울의 폴링에 바로 적용됩니다." />
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/swSim"

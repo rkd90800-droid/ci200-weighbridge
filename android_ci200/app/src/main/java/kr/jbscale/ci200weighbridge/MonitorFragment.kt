@@ -539,7 +539,12 @@ class MonitorFragment : Fragment() {
             setWeight(cv.tvWeight, "----", R.color.hero_weight_idle)
             cv.tvUnit.text = "kg"
             cv.tvUnit.setTextColor(color(R.color.hero_label))
-            if (state == "listening" || state == "connecting" || state == "reconnecting") {
+            if (ch.isRecovering) {
+                // v2.2.1: 수신 정지로 자동 재연결하는 동안 조용한 호박색 표시
+                setHeroPill(cv.tvPill, "재연결 중…", R.color.hero_pill_unstable_bg, R.color.hero_pill_unstable_text)
+            } else if (connected && ch.isDataDelayed()) {
+                setHeroPill(cv.tvPill, "수신 지연", R.color.hero_pill_unstable_bg, R.color.hero_pill_unstable_text)
+            } else if (state == "listening" || state == "connecting" || state == "reconnecting") {
                 setHeroPill(cv.tvPill, "연결 중", R.color.hero_pill_idle_bg, R.color.hero_pill_idle_text)
             } else {
                 setHeroPill(cv.tvPill, "대기", R.color.hero_pill_idle_bg, R.color.hero_pill_idle_text)
@@ -575,6 +580,12 @@ class MonitorFragment : Fragment() {
                     R.color.hero_pill_idle_text
                 )
             }
+        }
+        // v2.2.1: 복구 중이면 `재연결 중…`, 그렇지 않고 3초 넘게 수신이 없으면 `수신 지연` (호박색)
+        if (ch.isRecovering) {
+            setHeroPill(cv.tvPill, "재연결 중…", R.color.hero_pill_unstable_bg, R.color.hero_pill_unstable_text)
+        } else if (ch.isDataDelayed()) {
+            setHeroPill(cv.tvPill, "수신 지연", R.color.hero_pill_unstable_bg, R.color.hero_pill_unstable_text)
         }
         cv.tvUnit.text = "kg"
         cv.tvUnit.setTextColor(color(R.color.hero_label))

@@ -106,11 +106,12 @@ class Ci200TcpServer(
     }
 
     private fun closeCurrentClient() {
+        // v2.2.1: 이전 클라이언트 소켓을 먼저 확실히 닫아 NetEye S4101WD 가 이전 세션을 바로 놓게 한다
         val c = clientSocket
         clientSocket = null
         try {
-            c?.close()
-        } catch (e: IOException) {
+            if (c != null && !c.isClosed) c.close()
+        } catch (e: Exception) {
             // 이미 닫힘
         }
     }
@@ -178,8 +179,8 @@ class Ci200TcpServer(
         clientSocket = client
         if (old != null && old !== client) {
             try {
-                old.close()
-            } catch (e: IOException) {
+                if (!old.isClosed) old.close()
+            } catch (e: Exception) {
                 // 무시
             }
             onEvent("기존 연결 교체 (새 클라이언트 접속)")
@@ -189,8 +190,14 @@ class Ci200TcpServer(
         } catch (e: Exception) {
             "unknown"
         }
+        // v2.2.1: 소켓 하드닝 — 작은 패킷 즉시 전송 + 5G/NAT 유휴 세션 유지
         try {
             client.tcpNoDelay = true
+        } catch (e: Exception) {
+            // 무시
+        }
+        try {
+            client.keepAlive = true
         } catch (e: Exception) {
             // 무시
         }

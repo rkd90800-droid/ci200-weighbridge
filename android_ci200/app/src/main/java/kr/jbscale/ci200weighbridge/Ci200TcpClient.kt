@@ -44,12 +44,13 @@ class Ci200TcpClient(
 
     fun stop() {
         running.set(false)
+        // v2.2.1: 이전 소켓을 먼저 확실히 닫아 NetEye S4101WD 가 이전 세션을 바로 놓게 한다
         val s = socket
         socket = null
         if (s != null) {
             try {
-                s.close()
-            } catch (e: IOException) {
+                if (!s.isClosed) s.close()
+            } catch (e: Exception) {
                 // 이미 닫힘
             }
         }
@@ -102,7 +103,17 @@ class Ci200TcpClient(
             try {
                 socket = s
                 s.connect(InetSocketAddress(host, port), connectTimeoutMs)
-                s.tcpNoDelay = true
+                // v2.2.1: 소켓 하드닝 — 작은 패킷 즉시 전송 + 5G/NAT 유휴 세션 유지
+                try {
+                    s.tcpNoDelay = true
+                } catch (e: Exception) {
+                    // 플랫폼이 거부하면 무시
+                }
+                try {
+                    s.keepAlive = true
+                } catch (e: Exception) {
+                    // 플랫폼이 거부하면 무시
+                }
                 s.soTimeout = 1000
                 buffer.clear()
                 onPeer(host)
@@ -144,8 +155,9 @@ class Ci200TcpClient(
                     onEvent("오류: $msg")
                 }
             } finally {
+                // 다음 연결을 열기 전에 이전 소켓을 반드시 닫는다
                 try {
-                    s.close()
+                    if (!s.isClosed) s.close()
                 } catch (e: Exception) {
                     // 무시
                 }

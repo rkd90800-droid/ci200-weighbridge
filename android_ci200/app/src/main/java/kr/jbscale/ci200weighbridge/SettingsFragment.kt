@@ -54,6 +54,14 @@ class SettingsFragment : Fragment() {
     )
     private val decimalValues = listOf(WeightFormat.AUTO, "0", "1", "2", "3")
 
+    // v2.2.1 — 저울별 요청 간격 선택지 (저장 키: poll_interval_ms / s2_poll_interval_ms)
+    private val pollLabels = listOf(
+        "0.3초 (300ms)",
+        "0.5초 (500ms · 권장)",
+        "1초 (1000ms)"
+    )
+    private val pollValues = listOf(300L, 500L, 1000L)
+
     private val stateListener: (Int, String) -> Unit = { index, state ->
         cards[index]?.updateConnStatus(state)
     }
@@ -232,6 +240,7 @@ class SettingsFragment : Fragment() {
         private val etDeviceId: EditText = root.findViewById(R.id.etDeviceId)
         private val spDecimalPlaces: Spinner = root.findViewById(R.id.spDecimalPlaces)
         private val tvDecimalHint: TextView = root.findViewById(R.id.tvDecimalHint)
+        private val spPollInterval: Spinner = root.findViewById(R.id.spPollInterval)
         private val swCommandModePoll: SwitchCompat = root.findViewById(R.id.swCommandModePoll)
         private val swSim: SwitchCompat = root.findViewById(R.id.swSim)
         private val btnConnect: MaterialButton = root.findViewById(R.id.btnConnect)
@@ -241,6 +250,8 @@ class SettingsFragment : Fragment() {
         private val defaults: ScaleConfig = ScaleConfig.defaults(index)
         private var loading = false
         private var decimalPosition = 0
+        private var pollPosition = 0
+        private var pollValueMs: Long = defaults.pollIntervalMs
 
         fun bindAndLoad() {
             // 저울 1 은 항상 사용(모니터에 표시), 저울 2 만 '사용' 스위치를 보여준다
@@ -255,6 +266,7 @@ class SettingsFragment : Fragment() {
                 "TCP 서버 — 폰이 수신 대기 (NetEye가 Client일 때 · 기본)"
             }
             setupDecimalSpinner()
+            setupPollIntervalSpinner()
             setupListeners()
             loadSettings()
         }
@@ -278,9 +290,50 @@ class SettingsFragment : Fragment() {
             spDecimalPlaces.setSelection(decimalPosition, false)
             etDeviceId.setText(cfg.deviceId)
             swCommandModePoll.isChecked = cfg.commandModePoll
+            // 저장된 요청 간격을 그대로 살린다 (목록에 없는 예전 값도 그대로 유지)
+            pollValueMs = cfg.pollIntervalMs
+            pollPosition = nearestPollPosition(cfg.pollIntervalMs)
+            spPollInterval.setSelection(pollPosition, false)
             loading = false
             updateModeVisibility()
             refreshDecimalHint()
+        }
+
+        private fun nearestPollPosition(ms: Long): Int {
+            val exact = pollValues.indexOf(ms)
+            if (exact >= 0) return exact
+            var best = 0
+            var bestDiff = Long.MAX_VALUE
+            for (i in pollValues.indices) {
+                val diff = kotlin.math.abs(pollValues[i] - ms)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    best = i
+                }
+            }
+            return best
+        }
+
+        /** 요청 간격 스피너: 바꾸는 즉시 DB 에 저장하고 그 저울의 폴링에 바로 적용한다. */
+        private fun setupPollIntervalSpinner() {
+            loading = true
+            val adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_item, pollLabels)
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            spPollInterval.adapter = adapter
+            spPollInterval.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (loading) return
+                    val value = pollValues.getOrElse(position) { pollValues[0] }
+                    if (value == pollValueMs && position == pollPosition) return
+                    pollPosition = position
+                    pollValueMs = value
+                    db.setSetting(ScaleConfig.key(index, "poll_interval_ms"), value.toString())
+                    (activity as? MainActivity)?.channel(index)?.onPollIntervalChanged()
+                    toast("${currentLabel()} 요청 간격: ${pollLabels.getOrElse(position) { pollLabels[0] }}")
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
         }
 
         /** 소수점 자리수 스피너: 바꾸는 즉시 DB 에 저장해 모니터 화면에 바로 반영되게 한다. */
@@ -425,6 +478,7 @@ class SettingsFragment : Fragment() {
             values[ScaleConfig.key(index, "decimal_places")] =
                 decimalValues.getOrElse(spDecimalPlaces.selectedItemPosition) { WeightFormat.AUTO }
             values[ScaleConfig.key(index, "sim_mode")] = if (swSim.isChecked) "1" else "0"
+            values[ScaleConfig.key(index, "poll_interval_ms")] = pollValueMs.toString()
             if (index == ScaleConfig.SCALE2) {
                 values[ScaleConfig.key(index, "enabled")] = if (swEnabled.isChecked) "1" else "0"
             }

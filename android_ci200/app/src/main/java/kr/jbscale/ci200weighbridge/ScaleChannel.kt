@@ -105,6 +105,27 @@ class ScaleChannel(
         private set
 
     // ------------------------------------------------------------------
+    // v2.2.1 수신 정지 감시(Stale-Data Watchdog) — 채널 전용
+    // ------------------------------------------------------------------
+    private val watchdog = StaleWatchdog()
+
+    /** 자동 재연결로 복구하는 중 — 첫 수신이 들어올 때까지 카드에 `재연결 중…` 을 표시한다. */
+    @Volatile
+    var isRecovering: Boolean = false
+        private set
+
+    private val watchdogTick = object : Runnable {
+        override fun run() {
+            try {
+                checkWatchdog()
+            } catch (e: Exception) {
+                // 감시 오류가 폴링·수신을 막지 않는다
+            }
+            mainHandler.postDelayed(this, WATCHDOG_TICK_MS)
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 명령 적용 확인 (저울 메아리 ACK) — 채널 전용
     // ------------------------------------------------------------------
     private val ackTracker = CommandAckTracker()
@@ -129,12 +150,20 @@ class ScaleChannel(
         activeHost = config.host
         activePort = config.port
         isTcpServerMode = config.isTcpServerMode
+        watchdog.setPollIntervalMs(config.pollIntervalMs)
+        mainHandler.postDelayed(watchdogTick, WATCHDOG_TICK_MS)
     }
 
     val label: String get() = config.label
 
     /** 통신이 살아 데이터가 흐르는 상태(연결됨 또는 시뮬레이터). */
     val isLive: Boolean get() = sourceState == "connected" || sourceState == "sim"
+
+    /** v2.2.1 — 연결은 살아 있는데 3초 넘게 수신이 없으면 true (`수신 지연` 표시용). */
+    fun isDataDelayed(nowMs: Long = System.currentTimeMillis()): Boolean = watchdog.isDataDelayed(nowMs)
+
+    /** 지금 적용 중인 수신 정지 판정 기준(ms) — `max(5000, 요청 간격 × 5)`. */
+    fun staleThresholdMs(): Long = watchdog.staleThresholdMs
 
     /** 설정만 다시 읽는다(소스 재시작 없음) — 이름·소수 자리수 등 화면 표시용. */
     fun refreshConfig() {
@@ -315,9 +344,12 @@ class ScaleChannel(
             return
         }
         // 충돌 방지: 제어 명령이 저울에 처리되는 동안 D{dd}KW 폴링을 잠시 멈춘다
+        val now = System.currentTimeMillis()
         synchronized(pollLock) {
-            pollPausedUntil = System.currentTimeMillis() + COMMAND_POLL_PAUSE_MS
+            pollPausedUntil = now + COMMAND_POLL_PAUSE_MS
         }
+        // 명령을 보내고 메아리를 기다리는 동안 수신 정지로 오인해 재연결하지 않도록 1.5초 유예
+        watchdog.onCommandSent(now)
         txExecutor.execute {
             val sent = try {
                 if (server != null) server.send(bytes) else client?.send(bytes) ?: false
@@ -380,6 +412,9 @@ class ScaleChannel(
     private fun onEchoFromSource(gen: Int, echo: CommandEcho) {
         mainHandler.post {
             if (gen != sourceGen) return@post
+            // v2.2.1: 명령 메아리도 수신으로 친다 — 정지 감시를 다시 센다
+            watchdog.onRx(System.currentTimeMillis())
+            if (isRecovering) isRecovering = false
             deliverEcho(echo, simulated = false)
         }
     }
@@ -422,6 +457,27 @@ class ScaleChannel(
         }
     }
 
+    /**
+     * v2.2.1 — 설정 화면에서 `요청 간격`(poll_interval_ms)을 바꿨을 때 즉시 반영한다.
+     * 다시 읽어 감시 기준을 갱신하고, 폴링 중이면 새 간격으로 폴링 스레드를 다시 시작한다.
+     * (연결·소켓은 건드리지 않는다)
+     */
+    fun onPollIntervalChanged() {
+        val intervalMs = try {
+            ScaleConfig.clampPollMs(db.getSetting(ScaleConfig.key(index, "poll_interval_ms")))
+        } catch (e: Exception) {
+            ScaleConfig.DEFAULT_POLL_MS
+        }
+        watchdog.setPollIntervalMs(intervalMs)
+        if (pollRunning) {
+            if (!isSimMode && sourceState == "connected" && isCommandModePollEnabled()) {
+                startPolling()
+            } else {
+                stopPolling()
+            }
+        }
+    }
+
     private fun isCommandModePollEnabled(): Boolean {
         return try {
             val v = db.getSetting(ScaleConfig.key(index, "command_mode_poll"))?.trim()
@@ -443,6 +499,7 @@ class ScaleChannel(
         } catch (e: Exception) {
             ScaleConfig.DEFAULT_POLL_MS
         }
+        watchdog.setPollIntervalMs(intervalMs)
         val command = Ci200Protocol.encodeWeightRequestCommand(currentDeviceId())
         synchronized(pollLock) { pollPausedUntil = 0L }
         pollCount = 0L
@@ -508,6 +565,11 @@ class ScaleChannel(
     // ------------------------------------------------------------------
     /** 설정을 다시 읽고 이 채널의 소스를 (재)시작한다. */
     fun restart() {
+        restartInternal(keepRecovering = false)
+    }
+
+    private fun restartInternal(keepRecovering: Boolean) {
+        if (!keepRecovering) isRecovering = false
         refreshConfig()
         val cfg = config
         isSimMode = cfg.simMode
@@ -523,6 +585,13 @@ class ScaleChannel(
         stopPolling()
         latestFrame = null
         sourcePeer = ""
+
+        // 다시 연결하는 동안에는 감시기를 연결 안 됨으로 둔다 (구 소켓의 늦은 수신으로 오판 방지)
+        val now = System.currentTimeMillis()
+        watchdog.setPollIntervalMs(cfg.pollIntervalMs)
+        watchdog.setSimMode(isSimMode)
+        watchdog.setConnected(now, false)
+        watchdog.setPaused(!cfg.enabled || isSimMode)
 
         if (!cfg.enabled) {
             if (sourceState != "disabled") appendEvent("${cfg.label} 사용 안 함")
@@ -577,6 +646,10 @@ class ScaleChannel(
     /** 이 채널의 연결만 끊는다 (다른 채널은 그대로). */
     fun stop() {
         sourceGen++
+        isRecovering = false
+        val now = System.currentTimeMillis()
+        watchdog.setConnected(now, false)
+        watchdog.setPaused(true)
         failAllPendingAcks()
         stopPolling()
         stopSourcesOnly()
@@ -589,6 +662,9 @@ class ScaleChannel(
     /** 화면이 닫힐 때: 소스·폴링·송신 스레드 모두 정리. */
     fun shutdown() {
         sourceGen++
+        isRecovering = false
+        watchdog.setConnected(System.currentTimeMillis(), false)
+        mainHandler.removeCallbacks(watchdogTick)
         failAllPendingAcks()
         stopPolling()
         stopSourcesOnly()
@@ -610,6 +686,9 @@ class ScaleChannel(
     private fun onFrameFromSource(gen: Int, frame: Ci200Frame) {
         mainHandler.post {
             if (gen != sourceGen) return@post
+            // v2.2.1: 유효한 중량 프레임 수신 — 정지 감시를 다시 세고 복구 표시를 끈다
+            watchdog.onRx(System.currentTimeMillis())
+            if (isRecovering) isRecovering = false
             latestFrame = frame
             if (frame.decimalPlaces != detectedDecimals) {
                 detectedDecimals = frame.decimalPlaces
@@ -656,6 +735,10 @@ class ScaleChannel(
 
     private fun setSourceState(state: String) {
         sourceState = state
+        val now = System.currentTimeMillis()
+        watchdog.setSimMode(isSimMode || state == "sim")
+        watchdog.setConnected(now, state == "connected" && !isSimMode)
+        watchdog.setPaused(state == "disabled" || state == "disconnected")
         if (state == "connected" && !isSimMode) {
             startPolling()
         } else {
@@ -664,8 +747,35 @@ class ScaleChannel(
         onStateCallback(index, state)
     }
 
+    // ------------------------------------------------------------------
+    // v2.2.1 수신 정지 감시 — 이 채널만 조용히 재연결한다
+    // ------------------------------------------------------------------
+    private fun checkWatchdog() {
+        val now = System.currentTimeMillis()
+        if (!config.enabled || isSimMode) return
+        if (watchdog.shouldReconnect(now)) {
+            watchdog.markReconnect(now)
+            triggerAutoReconnect()
+        }
+    }
+
+    /**
+     * 5초(요청 간격이 길면 그 5배) 동안 중량 프레임도 명령 메아리도 없을 때 이 채널만 깨끗하게
+     * 재연결한다. 소켓을 먼저 닫은 뒤 다시 열어 NetEye S4101WD 가 이전 세션을 바로 놓게 한다.
+     * 다른 채널은 건드리지 않는다.
+     */
+    private fun triggerAutoReconnect() {
+        if (!config.enabled || isSimMode) return
+        isRecovering = true
+        appendEvent("[자동 복구] 5초간 수신 없음 → 자동 재연결")
+        restartInternal(keepRecovering = true)
+    }
+
     companion object {
         private const val MONITOR_MAX_ENTRIES = 150
+
+        /** 수신 정지 감시 주기 — 0.5초마다 확인한다. */
+        private const val WATCHDOG_TICK_MS = 500L
 
         /** 영점(D{dd}KZ)·접점 설정(D{dd}S…) 명령 송신 후 중량 요청(D{dd}KW)을 멈춰 두는 시간 — 저울이 명령을 처리할 시간. */
         private const val COMMAND_POLL_PAUSE_MS = 500L
